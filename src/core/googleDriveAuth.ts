@@ -14,7 +14,7 @@ import {
   parseTokenRefreshResponse,
   type EncryptedAuthFile,
   type ExternalSyncCredentials,
-} from "kiokuflow-sync-core/auth";
+} from "../../vendor/kiokuflow-sync-core/src/auth";
 import type { DriveSessionTokens } from "src/types";
 
 // Token, _encrypted-auth.json and refresh message formats are shared with

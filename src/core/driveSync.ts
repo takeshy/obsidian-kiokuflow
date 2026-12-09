@@ -28,7 +28,7 @@ import {
   type SyncDiff,
   type ConflictInfo,
 } from "./syncDiff";
-import { syncMetaSnapshotChanged } from "kiokuflow-sync-core/protocol";
+import { syncMetaSnapshotChanged } from "../../vendor/kiokuflow-sync-core/src/protocol";
 import {
   readLocalSyncMeta,
   writeLocalSyncMeta,

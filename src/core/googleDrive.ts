@@ -10,9 +10,9 @@ import {
   type DriveFile,
   type DriveHttpRequest,
   type DriveHttpResponse,
-} from "kiokuflow-sync-core/drive";
+} from "../../vendor/kiokuflow-sync-core/src/drive";
 
-export { DriveApiError, isDriveNotFoundError, type DriveFile } from "kiokuflow-sync-core/drive";
+export { DriveApiError, isDriveNotFoundError, type DriveFile } from "../../vendor/kiokuflow-sync-core/src/drive";
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);

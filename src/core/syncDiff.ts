@@ -5,9 +5,9 @@
 import {
   computeSyncDiff as computeCoreSyncDiff,
   type FileSyncMeta as CoreFileSyncMeta,
-} from "kiokuflow-sync-core/protocol";
+} from "../../vendor/kiokuflow-sync-core/src/protocol";
 
-export { SYNC_META_FILE_NAME } from "kiokuflow-sync-core/protocol";
+export { SYNC_META_FILE_NAME } from "../../vendor/kiokuflow-sync-core/src/protocol";
 
 export interface FileSyncMeta extends CoreFileSyncMeta {
   path?: string;        // Vault relative path (Obsidian extension)

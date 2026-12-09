@@ -5,12 +5,12 @@
 import {
   isSyncExcludedPath as isCoreSyncExcludedPath,
   SYNC_EXCLUDED_PREFIXES as CORE_SYNC_EXCLUDED_PREFIXES,
-} from "kiokuflow-sync-core/paths";
-import { guessMimeType, shouldTreatAsBinaryFile } from "kiokuflow-sync-core/files";
+} from "../../vendor/kiokuflow-sync-core/src/paths";
+import { guessMimeType, shouldTreatAsBinaryFile } from "../../vendor/kiokuflow-sync-core/src/files";
 import { LEGACY_WORKSPACE_FOLDER, WORKSPACE_FOLDER } from "../types";
 
-export { SYNC_EXCLUDED_FILE_NAMES, isGoogleWorkspaceMimeType } from "kiokuflow-sync-core/paths";
-export { isBinaryMimeType, looksLikeBinary } from "kiokuflow-sync-core/files";
+export { SYNC_EXCLUDED_FILE_NAMES, isGoogleWorkspaceMimeType } from "../../vendor/kiokuflow-sync-core/src/paths";
+export { isBinaryMimeType, looksLikeBinary } from "../../vendor/kiokuflow-sync-core/src/files";
 
 /** Shared system folders plus Obsidian's own trash folder. */
 export const SYNC_EXCLUDED_PREFIXES = [...CORE_SYNC_EXCLUDED_PREFIXES, ".trash/"];
@@ -44,4 +44,4 @@ export function isBinaryExtension(filePath: string): boolean {
 }
 
 // MD5 (pure JS, for Drive md5Checksum comparison) is shared too.
-export { md5Hash, md5HashString } from "kiokuflow-sync-core/hash";
+export { md5Hash, md5HashString } from "../../vendor/kiokuflow-sync-core/src/hash";

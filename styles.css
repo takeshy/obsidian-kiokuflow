@@ -1,8 +1,9 @@
 /* kiokuflow - Drive Sync styles */
 
-/* Utility */
-.kiokuflow-hidden {
-  display: none !important;
+/* Hidden sync status and diff panels */
+.status-bar-item.kiokuflow-drive-sync-status.kiokuflow-hidden,
+.kiokuflow-sync-diff-panel.kiokuflow-hidden {
+  display: none;
 }
 
 /* Drive Sync Ribbon Badge */

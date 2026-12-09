@@ -7,8 +7,8 @@ import { WORKSPACE_FOLDER } from "../types";
 import {
   buildConflictBackupName as buildCoreConflictBackupName,
   parseConflictBackupName,
-} from "kiokuflow-sync-core/conflict";
-import { createSyncMetaStore, removeFilesFromMeta, upsertDriveFileInMeta } from "kiokuflow-sync-core/sync-meta";
+} from "../../vendor/kiokuflow-sync-core/src/conflict";
+import { createSyncMetaStore, removeFilesFromMeta, upsertDriveFileInMeta } from "../../vendor/kiokuflow-sync-core/src/sync-meta";
 import {
   listUserFiles,
   readFile,
