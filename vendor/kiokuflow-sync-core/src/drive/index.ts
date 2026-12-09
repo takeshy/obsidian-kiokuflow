@@ -58,21 +58,6 @@ export interface DriveHttpResponse {
 
 export type DriveTransport<R extends DriveHttpResponse = DriveHttpResponse> = (request: DriveHttpRequest) => Promise<R>;
 
-/**
- * Transport over the Fetch API. `fetch` is looked up per request, so tests
- * that replace `globalThis.fetch` keep working. Requests without a caller
- * signal time out after `timeoutMs`.
- */
-export function fetchTransport(options: { fetch?: typeof fetch; timeoutMs?: number } = {}): DriveTransport<Response> {
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  return (request) => (options.fetch ?? fetch)(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body: request.body as BodyInit | undefined,
-    signal: request.signal ?? (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined),
-  });
-}
-
 /** Adapt a response whose headers are a plain object (Obsidian, desktop plugins). */
 export function headersFromRecord(headers: Record<string, string> | undefined): DriveHttpResponse["headers"] {
   const lower = Object.fromEntries(Object.entries(headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
