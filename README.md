@@ -1,6 +1,10 @@
 # kiokuflow - Drive Sync for Obsidian
 
-Sync your Obsidian vault with Google Drive, fully compatible with [kiokuflow](https://kiokuflow.net). Edit notes in Obsidian and access them from kiokuflow's web interface, or vice versa.
+[日本語](README_ja.md)
+
+Sync vault files with your kiokuflow workspace on Google Drive. Preview changes before pushing or pulling, and choose which version to keep when a file changes in both places.
+
+Sync requires a Google account connected to kiokuflow. The external sync token is free on every kiokuflow plan. The plugin transfers files and sync metadata directly between your vault and Google Drive. It contacts your kiokuflow server to renew Google access. [kiokuflow](https://kiokuflow.net)
 
 ## What is kiokuflow?
 
@@ -12,7 +16,7 @@ Sync your Obsidian vault with Google Drive, fully compatible with [kiokuflow](ht
 
 These features are only available through kiokuflow's web interface:
 
-- **Automatic RAG** - Files synced to kiokuflow are automatically indexed for semantic search
+- **Semantic search** - Configure a search index in the kiokuflow web app for the files you want to search
 - **OAuth2-enabled MCP** - Use MCP servers that require OAuth2 authentication (e.g., Google Calendar, Gmail, Google Docs)
 - **Markdown to PDF/HTML conversion** - Convert Markdown notes to formatted PDF or HTML documents
 - **Public publishing** - Publish documents with a shareable public URL
@@ -23,7 +27,6 @@ These features are only available through kiokuflow's web interface:
 - **Conflict resolution with diff** - Color-coded unified diff to help decide which version to keep
 - **Drive edit history** - Track changes from both Obsidian and kiokuflow, with per-file history entries showing origin (local/remote)
 - **Conflict backup management** - Browse, preview, and restore conflict backups stored on Drive
-- **Automatic RAG registration** - Pushed files are automatically registered to kiokuflow's RAG store when a Google API key is configured
 
 ## Sync Overview
 
@@ -43,9 +46,9 @@ Local sync tracking, RAG state and conflict backups are stored in `KiokuFlow/`. 
 
 You need a [kiokuflow](https://kiokuflow.net) account with Google Drive sync configured. The plugin uses kiokuflow's encrypted authentication token to connect to your Google Drive.
 
-1. Sign in to kiokuflow
-2. Go to **Settings** → **Obsidian Sync** section
-3. Copy the **Migration Tool token**
+1. Sign in to kiokuflow, switch to **My Drive**, and enable encryption so the plugin can retrieve your encrypted credentials.
+2. Open **Settings → Sync → External Sync**.
+3. Select **Generate Sync Token** and copy the token.
 
 ![Migration Tool Token](docs/images/gemihub_connection/migration_tool.png)
 
@@ -98,7 +101,6 @@ Uploads local changes to Google Drive.
 4. Uploads new/modified files to Drive
 5. Moves locally deleted files to `trash/` on Drive (soft delete)
 6. Updates `_sync-meta.json` on Drive
-7. Syncs eligible files to kiokuflow's RAG store (background, if configured)
 
 ![Push to Drive](docs/images/gemihub_connection/push.png)
 
@@ -175,7 +177,7 @@ On mobile, background change counts reuse session-only hashes for unchanged file
 | Setting | Description | Default |
 |---|---|---|
 | **Enable drive sync** | Toggle the sync feature | Off |
-| **Migration Tool token** | Paste from kiokuflow settings (Obsidian Sync section) | - |
+| **Migration Tool token** | Paste from kiokuflow under Settings → Sync → External Sync | - |
 | **Auto sync check** | Periodically check for remote changes and update counts | Off |
 | **Sync check interval** | How often to check (minutes) | 5 |
 | **Exclude patterns** | Paths to exclude (one per line, supports `*` wildcards) | `node_modules/` |

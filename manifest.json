@@ -2,9 +2,9 @@
 	"id": "kiokuflow",
 	"name": "kiokuflow - Drive Sync",
 	"minAppVersion": "1.11.4",
-	"description": "Sync your Obsidian vault with Google Drive via kiokuflow.",
+	"description": "Sync vault files with Google Drive through kiokuflow, preview changes, and resolve conflicts.",
 	"author": "takeshy",
 	"authorUrl": "https://github.com/takeshy",
 	"isDesktopOnly": false,
-	"version": "0.5.3"
+	"version": "0.5.4"
 }

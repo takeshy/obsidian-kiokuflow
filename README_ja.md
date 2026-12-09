@@ -1,6 +1,10 @@
 # kiokuflow - Drive Sync for Obsidian
 
-Obsidian の Vault を Google Drive と同期し、[kiokuflow](https://kiokuflow.net) と完全互換で連携できます。Obsidian でノートを編集し、kiokuflow の Web インターフェースからアクセスすることも、その逆も可能です。
+[English](README.md)
+
+Vault のファイルを Google Drive 上の kiokuflow ワークスペースと同期します。アップロードやダウンロードの前に差分を確認でき、両方で編集したファイルは残す版を選べます。
+
+同期には kiokuflow に接続した Google アカウントが必要です。外部同期トークンは無料プランを含む全プランで発行できます。ファイルと同期情報は Vault と Google Drive の間で直接転送し、Google のアクセストークンは kiokuflow サーバー経由で更新します。[kiokuflow](https://kiokuflow.net)
 
 ## kiokuflow とは？
 
@@ -12,7 +16,7 @@ Obsidian の Vault を Google Drive と同期し、[kiokuflow](https://kiokuflow
 
 以下の機能は kiokuflow の Web インターフェースでのみ利用可能です：
 
-- **自動 RAG** - kiokuflow に同期されたファイルは自動的にセマンティック検索用にインデックスされます
+- **セマンティック検索** - kiokuflow の Web アプリで検索対象のファイルを選び、インデックスを設定できます
 - **OAuth2 対応 MCP** - OAuth2 認証が必要な MCP サーバーを使用可能（例：Google Calendar、Gmail、Google Docs）
 - **Markdown から PDF/HTML への変換** - Markdown ノートをフォーマット済みの PDF または HTML ドキュメントに変換
 - **公開パブリッシュ** - ドキュメントを共有可能な公開 URL で公開
@@ -23,7 +27,6 @@ Obsidian の Vault を Google Drive と同期し、[kiokuflow](https://kiokuflow
 - **Diff 付きコンフリクト解決** - カラーコード付き Unified Diff でどちらのバージョンを保持するか判断
 - **Drive 編集履歴** - Obsidian と kiokuflow の両方での変更を追跡、ファイルごとの履歴エントリに変更元（ローカル/リモート）を表示
 - **コンフリクトバックアップ管理** - Drive に保存されたコンフリクトバックアップの閲覧、プレビュー、復元
-- **自動 RAG 登録** - Google API キーが設定されている場合、Push したファイルを自動的に kiokuflow の RAG ストアに登録
 
 ## 同期の概要
 
@@ -43,9 +46,9 @@ Obsidian の Vault を Google Drive と同期し、[kiokuflow](https://kiokuflow
 
 [kiokuflow](https://kiokuflow.net) アカウントで Google Drive 同期が設定済みである必要があります。プラグインは kiokuflow の暗号化認証トークンを使用して Google Drive に接続します。
 
-1. kiokuflow にサインイン
-2. **Settings** → **Obsidian Sync** セクションを開く
-3. **Migration Tool token** をコピー
+1. kiokuflow にサインインし、**マイドライブ**に切り替えて暗号化を有効にします。これでプラグインが暗号化された認証情報を取得できます。
+2. **設定 → 同期 → 外部同期** を開きます。
+3. **同期トークンを生成** を押し、トークンをコピーします。
 
 ![Migration Tool Token](docs/images/gemihub_connection/migration_tool.png)
 
@@ -98,7 +101,6 @@ Drive 上にサブフォルダは作成されません（`trash/`、`sync_confli
 4. 新規・変更ファイルを Drive にアップロード
 5. ローカルで削除されたファイルを Drive の `trash/` に移動（ソフトデリート）
 6. Drive 上の `_sync-meta.json` を更新
-7. 対象ファイルを kiokuflow の RAG ストアに自動登録（バックグラウンド、設定済みの場合）
 
 ![Drive への Push](docs/images/gemihub_connection/push.png)
 
@@ -175,7 +177,7 @@ kiokuflow が一時保存したファイルは Drive の `__TEMP__/` に格納�
 | 設定 | 説明 | デフォルト |
 |---|---|---|
 | **Enable drive sync** | 同期機能の有効/無効 | オフ |
-| **Migration Tool token** | kiokuflow の設定（Obsidian Sync セクション）から貼り付け | - |
+| **Migration Tool token** | kiokuflow の「設定 → 同期 → 外部同期」から貼り付け | - |
 | **Auto sync check** | 定期的にリモートの変更をチェックしてカウントを更新 | オフ |
 | **Sync check interval** | チェック間隔（分） | 5 |
 | **Exclude patterns** | 除外パス（1行1パターン、`*` ワイルドカード対応） | `node_modules/` |
