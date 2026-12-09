@@ -183,7 +183,7 @@ export function isImageFileName(name: string): boolean {
  */
 export function shouldTreatAsBinaryFile(
   fileName: string | undefined | null,
-  mimeType?: string | undefined | null,
+  mimeType?: string | null,
 ): boolean {
   if (isTextFileName(fileName)) return false;
   if (isBinaryFileName(fileName)) return true;

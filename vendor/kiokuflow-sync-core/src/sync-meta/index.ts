@@ -157,7 +157,7 @@ export function createSyncMetaStore(drive: SyncMetaDrive) {
     const matches = await drive.findFilesByExactName(accessToken, SYNC_META_FILE_NAME, rootFolderId, options);
     const { keep, discard } = pickSyncMetaToKeep(matches);
     if (!keep) return { file: null, meta: null };
-    if (discard.length === 0) return { file: keep as DriveFile, meta: null };
+    if (discard.length === 0) return { file: keep, meta: null };
 
     // A read failure (network, 5xx) aborts before anything is modified: that
     // copy may hold entries absent from the others. A copy that was read but is
@@ -173,7 +173,7 @@ export function createSyncMetaStore(drive: SyncMetaDrive) {
     await Promise.all(discard.map((file) => drive.deleteFile(accessToken, file.id, options).catch((error: unknown) => {
       if (!isNotFound(error)) throw error;
     })));
-    return { file: keep as DriveFile, meta: merged };
+    return { file: keep, meta: merged };
   }
 
   /** Current registry and its file id; `meta` is null when missing or malformed. */

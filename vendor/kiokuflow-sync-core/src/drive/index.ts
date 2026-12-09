@@ -65,7 +65,7 @@ export type DriveTransport<R extends DriveHttpResponse = DriveHttpResponse> = (r
  */
 export function fetchTransport(options: { fetch?: typeof fetch; timeoutMs?: number } = {}): DriveTransport<Response> {
   const timeoutMs = options.timeoutMs ?? 30_000;
-  return (request) => (options.fetch ?? globalThis.fetch)(request.url, {
+  return (request) => (options.fetch ?? fetch)(request.url, {
     method: request.method,
     headers: request.headers,
     body: request.body as BodyInit | undefined,
@@ -155,14 +155,25 @@ export interface DriveRequestInit extends DriveOperationOptions {
   body?: string | Uint8Array;
 }
 
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error(typeof reason === "string" ? reason : "Aborted");
+}
+
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  const timers = typeof window === "undefined" ? { setTimeout, clearTimeout } : window;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(signal.reason ?? new Error("Aborted"));
-    }, { once: true });
+    const onAbort = () => {
+      if (!signal) return;
+      timers.clearTimeout(timer);
+      reject(abortError(signal));
+    };
+    const timer = timers.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 

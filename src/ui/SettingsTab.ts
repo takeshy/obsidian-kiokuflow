@@ -1,4 +1,4 @@
-import { PluginSettingTab, App, Setting } from "obsidian";
+import { PluginSettingTab, App, Setting, requireApiVersion } from "obsidian";
 import type { KiokuflowPlugin } from "src/plugin";
 import { t } from "src/i18n";
 import { getDriveSyncSettings, type DriveSyncSetting } from "src/ui/settings/driveSyncSettings";
@@ -15,7 +15,7 @@ export class SettingsTab extends PluginSettingTab {
     return getDriveSyncSettings({
       plugin: this.plugin,
       display: () => {
-        if (typeof this.update === "function") this.update();
+        if (requireApiVersion("1.13.0")) this.update();
         else this.renderLegacySettings();
       },
     });
@@ -29,7 +29,7 @@ export class SettingsTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     new Setting(containerEl).setName(t("driveSync.heading")).setHeading();
-    for (const definition of this.getSettingDefinitions()) {
+    for (const definition of getDriveSyncSettings({ plugin: this.plugin, display: () => this.renderLegacySettings() })) {
       if (!definition.visible) continue;
       definition.render(new Setting(containerEl).setName(definition.name).setDesc(definition.desc));
     }

@@ -18,7 +18,7 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return bytes.buffer as ArrayBuffer;
+  return bytes.buffer;
 }
 
 /**
@@ -99,8 +99,8 @@ export async function encryptPrivateKey(
   combined.set(new Uint8Array(encryptedBuffer), iv.length);
 
   return {
-    encryptedPrivateKey: arrayBufferToBase64(combined.buffer as ArrayBuffer),
-    salt: arrayBufferToBase64(salt.buffer as ArrayBuffer),
+    encryptedPrivateKey: arrayBufferToBase64(combined.buffer),
+    salt: arrayBufferToBase64(salt.buffer),
   };
 }
 
@@ -175,7 +175,7 @@ export async function encryptData(data: string, publicKeyBase64: string): Promis
   result.set(iv, 2 + encryptedAesKey.length);
   result.set(encryptedDataArr, 2 + encryptedAesKey.length + iv.length);
 
-  return arrayBufferToBase64(result.buffer as ArrayBuffer);
+  return arrayBufferToBase64(result.buffer);
 }
 
 /**
@@ -278,7 +278,7 @@ function parseDescription(frontmatter: string): string {
   if (!match) return "";
   const raw = match[1].trim();
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     return typeof parsed === "string" ? parsed : "";
   } catch {
     // Accept manually-authored, unquoted descriptions for compatibility.

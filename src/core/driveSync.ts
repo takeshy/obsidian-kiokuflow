@@ -927,7 +927,7 @@ export class DriveSyncManager {
         }
       },
     });
-    return meta as SyncMeta | null;
+    return meta;
   }
 
   /** Keep one Drive file for each duplicate path and move the others to trash/. */

@@ -39,13 +39,14 @@ export function decodeMigrationToken(token: string): MigrationToken {
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) ^ TOKEN_XOR_KEY;
   }
-  let parsed: { a?: unknown; r?: unknown };
+  let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new Error("Invalid GemiHub sync token payload.");
   }
-  if (typeof parsed.a !== "string" || typeof parsed.r !== "string" || !parsed.a || !parsed.r) {
+  if (!parsed || typeof parsed !== "object" || !("a" in parsed) || !("r" in parsed)
+    || typeof parsed.a !== "string" || typeof parsed.r !== "string" || !parsed.a || !parsed.r) {
     throw new Error("Invalid GemiHub sync token fields.");
   }
   return { accessToken: parsed.a, rootFolderId: parsed.r };
@@ -84,7 +85,7 @@ export async function buildEncryptedAuthFile(
 }
 
 /** Validate the JSON text (or parsed value) of `_encrypted-auth.json`. */
-export function parseEncryptedAuthFile(content: string | unknown): EncryptedAuthFile {
+export function parseEncryptedAuthFile(content: unknown): EncryptedAuthFile {
   let value: unknown = content;
   if (typeof content === "string") {
     try {
@@ -107,14 +108,15 @@ export function parseEncryptedAuthFile(content: string | unknown): EncryptedAuth
  * tampered file cannot redirect refresh tokens to a plain-HTTP endpoint.
  */
 export async function decryptEncryptedAuth(file: EncryptedAuthFile, password: string): Promise<ExternalSyncCredentials> {
-  let payload: { refreshToken?: unknown; apiOrigin?: unknown };
+  let payload: unknown;
   try {
     const privateKey = await decryptPrivateKey(file.encryptedPrivateKey, file.salt, password);
     payload = JSON.parse(await decryptData(file.data, privateKey));
   } catch {
     throw new Error("Could not unlock Drive credentials. Check the GemiHub encryption password.");
   }
-  if (typeof payload.refreshToken !== "string" || !payload.refreshToken || typeof payload.apiOrigin !== "string") {
+  if (!payload || typeof payload !== "object" || !("refreshToken" in payload) || !("apiOrigin" in payload)
+    || typeof payload.refreshToken !== "string" || !payload.refreshToken || typeof payload.apiOrigin !== "string") {
     throw new Error("Encrypted Drive credentials are incomplete.");
   }
   if (!payload.apiOrigin.startsWith("https://")) {

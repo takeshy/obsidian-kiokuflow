@@ -114,7 +114,7 @@ export function readRemoteSyncMeta(
   accessToken: string,
   rootFolderId: string
 ): Promise<SyncMeta | null> {
-  return syncMetaStore.read(accessToken, rootFolderId) as Promise<SyncMeta | null>;
+  return syncMetaStore.read(accessToken, rootFolderId);
 }
 
 /**
@@ -140,7 +140,7 @@ export function rebuildSyncMeta(
   accessToken: string,
   rootFolderId: string
 ): Promise<SyncMeta> {
-  return syncMetaStore.rebuild(accessToken, rootFolderId) as Promise<SyncMeta>;
+  return syncMetaStore.rebuild(accessToken, rootFolderId);
 }
 
 /**

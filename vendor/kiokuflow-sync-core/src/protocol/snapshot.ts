@@ -92,7 +92,7 @@ export function duplicateRemotePaths(
   caseInsensitive = false,
 ): string[] {
   const groups = new Map<string, string[]>();
-  for (const file of Array.isArray(files) ? files : Object.values(files)) {
+  for (const file of Object.values<Pick<FileSyncMeta, "name">>(files)) {
     const key = caseInsensitive ? file.name.toLowerCase() : file.name;
     const names = groups.get(key) ?? [];
     names.push(file.name);
