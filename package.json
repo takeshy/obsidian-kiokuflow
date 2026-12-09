@@ -1,6 +1,6 @@
 {
   "name": "obsidian-kiokuflow",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Sync vault files with Google Drive through kiokuflow, preview changes, and resolve conflicts.",
   "main": "main.js",
   "scripts": {
