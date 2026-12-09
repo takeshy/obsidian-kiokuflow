@@ -40,8 +40,19 @@ function fixture(initial: Record<string, string> = { "a.md": "old", "b.md": "sam
   };
   return { manager, vault, app, listeners, scan };
 }
-beforeEach(() => { Platform.isMobile = true; fake.__state.files.clear(); fake.__state.contents.clear(); fake.__state.reset(); });
-afterEach(() => { for (const manager of managers.splice(0)) manager.destroy(); Platform.isMobile = false; vi.restoreAllMocks(); });
+beforeEach(() => {
+  vi.stubGlobal("window", { setTimeout, clearTimeout });
+  Platform.isMobile = true;
+  fake.__state.files.clear();
+  fake.__state.contents.clear();
+  fake.__state.reset();
+});
+afterEach(() => {
+  for (const manager of managers.splice(0)) manager.destroy();
+  Platform.isMobile = false;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("bounded mobile background reads", () => {
   it("reuses hashes for unchanged files during repeated background count checks", async () => {

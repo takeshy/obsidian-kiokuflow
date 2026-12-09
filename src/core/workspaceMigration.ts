@@ -6,13 +6,14 @@ export async function migrateWorkspaceFolder(app: App): Promise<void> {
   const { vault } = app;
   const { adapter } = vault;
 
-  async function remove(path: string, folder: boolean): Promise<void> {
+  async function removeMigratedFile(path: string): Promise<void> {
     const file = vault.getAbstractFileByPath(path);
-    // This removes only a migrated source or an empty folder, not user content.
-    // eslint-disable-next-line obsidianmd/prefer-file-manager-trash-file
-    if (file) await vault.delete(file);
-    else if (folder) await adapter.rmdir(path, false);
-    else await adapter.remove(path);
+    if (file) {
+      await app.fileManager.trashFile(file);
+      if (!(await adapter.exists(path))) return;
+    }
+    // The index may not have the path, and trashFile can return without removing it.
+    await adapter.remove(path);
   }
 
   async function move(source: string, destination: string): Promise<void> {
@@ -35,7 +36,7 @@ export async function migrateWorkspaceFolder(app: App): Promise<void> {
       const file = vault.getAbstractFileByPath(destination);
       if (file instanceof TFile) await vault.modifyBinary(file, content);
       else await adapter.writeBinary(destination, content);
-      await remove(source, false);
+      await removeMigratedFile(source);
       return;
     }
     const children = await adapter.list(source);
@@ -45,7 +46,7 @@ export async function migrateWorkspaceFolder(app: App): Promise<void> {
     // Never recursively remove a folder: interrupted moves can be retried.
     const remaining = await adapter.list(source);
     if (remaining.files.length === 0 && remaining.folders.length === 0) {
-      await remove(source, true);
+      await adapter.rmdir(source, false);
     }
   }
 

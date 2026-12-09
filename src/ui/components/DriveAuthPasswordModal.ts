@@ -52,7 +52,7 @@ export class DriveAuthPasswordModal extends Modal {
           }
         });
         // Focus the input
-        setTimeout(() => text.inputEl.focus(), 50);
+        text.inputEl.win.setTimeout(() => text.inputEl.focus(), 50);
       });
 
     new Setting(contentEl)

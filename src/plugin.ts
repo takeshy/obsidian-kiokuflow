@@ -106,12 +106,8 @@ export class KiokuflowPlugin extends Plugin {
     if (await this.app.vault.adapter.exists(path)) {
       try {
         const raw = await this.app.vault.adapter.read(path);
-        const parsed = JSON.parse(raw);
-        this.workspaceState = Object.assign(
-          {},
-          DEFAULT_WORKSPACE_STATE,
-          parsed
-        );
+        const parsed: unknown = JSON.parse(raw);
+        this.workspaceState = Object.assign({ ...DEFAULT_WORKSPACE_STATE }, parsed);
       } catch {
         this.workspaceState = { ...DEFAULT_WORKSPACE_STATE };
       }

@@ -49,8 +49,8 @@ export class DriveTrashModal extends Modal {
 
     if (this.loading || this.processing) {
       const el = contentEl.createDiv({ cls: "kiokuflow-drive-modal-processing" });
-      el.createEl("div", { cls: "spinner" });
-      el.createEl("div", { text: this.processing ? t("driveSync.processing") : t("driveSync.loading") });
+      el.createDiv({ cls: "spinner" });
+      el.createDiv({ text: this.processing ? t("driveSync.processing") : t("driveSync.loading") });
       return;
     }
 

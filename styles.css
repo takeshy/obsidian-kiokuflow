@@ -494,6 +494,14 @@
   max-width: 800px;
 }
 
+.kiokuflow-conflict-modal-container {
+  pointer-events: none;
+}
+
+.kiokuflow-conflict-modal-dialog {
+  pointer-events: auto;
+}
+
 .kiokuflow-conflict-item {
   border-bottom: 1px solid var(--background-modifier-border);
 }

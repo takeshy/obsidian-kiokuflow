@@ -227,9 +227,9 @@ export class DriveSyncManager {
   private plugin: KiokuflowPlugin;
   private syncLock = false;
   private refreshCountsPromise: Promise<void> | null = null;
-  private autoSyncInterval: ReturnType<typeof setInterval> | null = null;
+  private autoSyncInterval: number | null = null;
   private vaultEventRefs: EventRef[] = [];
-  private vaultChangeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private vaultChangeDebounceTimer: number | null = null;
   // Hashes only; file bodies are never retained. Mobile background counts may
   // reuse these while Vault events are watched. Explicit sync always rehashes.
   private vaultChecksums = new Map<string, { mtime: number; size: number; checksum: string }>();
@@ -344,14 +344,14 @@ export class DriveSyncManager {
     void this.refreshSyncCounts();
 
     const intervalMs = Math.max(3, this.settings.syncIntervalMinutes) * 60 * 1000;
-    this.autoSyncInterval = setInterval(() => {
+    this.autoSyncInterval = window.setInterval(() => {
       void this.refreshSyncCounts();
     }, intervalMs);
   }
 
   stopAutoSync(): void {
     if (this.autoSyncInterval) {
-      clearInterval(this.autoSyncInterval);
+      window.clearInterval(this.autoSyncInterval);
       this.autoSyncInterval = null;
     }
   }
@@ -1138,8 +1138,8 @@ export class DriveSyncManager {
           this.vaultChecksums.delete(path);
         }
       }
-      if (this.vaultChangeDebounceTimer) clearTimeout(this.vaultChangeDebounceTimer);
-      this.vaultChangeDebounceTimer = setTimeout(() => {
+      if (this.vaultChangeDebounceTimer) window.clearTimeout(this.vaultChangeDebounceTimer);
+      this.vaultChangeDebounceTimer = window.setTimeout(() => {
         void this.refreshLocalCounts();
       }, 5000);
     };
@@ -1160,7 +1160,7 @@ export class DriveSyncManager {
     }
     this.vaultEventRefs = [];
     if (this.vaultChangeDebounceTimer) {
-      clearTimeout(this.vaultChangeDebounceTimer);
+      window.clearTimeout(this.vaultChangeDebounceTimer);
       this.vaultChangeDebounceTimer = null;
     }
   }
@@ -3123,7 +3123,7 @@ export class DriveSyncManager {
 
       // Ensure ragSettings structure exists
       if (!settings.ragSettings || typeof settings.ragSettings !== "object") {
-        settings.ragSettings = {} as Record<string, unknown>;
+        settings.ragSettings = {};
       }
       const ragSettings = settings.ragSettings as Record<string, Record<string, unknown>>;
       if (!ragSettings[DriveSyncManager.DEFAULT_RAG_STORE_KEY]) {

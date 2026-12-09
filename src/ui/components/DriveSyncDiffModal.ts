@@ -374,9 +374,7 @@ export class DriveSyncDiffModal extends Modal {
   private addResizeHandles(modalEl: HTMLElement) {
     const directions = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
     for (const dir of directions) {
-      const handle = document.createElement("div");
-      handle.className = `kiokuflow-resize-handle kiokuflow-resize-${dir}`;
-      modalEl.appendChild(handle);
+      const handle = modalEl.createDiv({ cls: `kiokuflow-resize-handle kiokuflow-resize-${dir}` });
       this.setupResize(handle, modalEl, dir);
     }
   }

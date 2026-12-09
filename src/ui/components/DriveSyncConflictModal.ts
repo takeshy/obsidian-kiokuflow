@@ -35,6 +35,10 @@ export class DriveSyncConflictModal extends Modal {
     this.syncManager = syncManager;
     this.conflicts = [...conflicts];
     this.onAllResolved = onAllResolved;
+
+    // Keep the dialog interactive without dismissing it on outside clicks.
+    this.containerEl.addClass("kiokuflow-conflict-modal-container");
+    this.modalEl.addClass("kiokuflow-conflict-modal-dialog");
   }
 
   onOpen(): void {
@@ -42,10 +46,6 @@ export class DriveSyncConflictModal extends Modal {
     contentEl.empty();
     this.diffStates = {};
     contentEl.addClass("kiokuflow-conflict-modal");
-
-    // Prevent closing by clicking outside
-    this.containerEl.setCssProps({ "pointer-events": "none" });
-    this.modalEl.setCssProps({ "pointer-events": "auto" });
 
     contentEl.createEl("h2", { text: t("driveSync.conflictTitle") });
     contentEl.createEl("p", {

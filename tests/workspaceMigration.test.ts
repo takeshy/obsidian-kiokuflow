@@ -46,11 +46,23 @@ describe("Vault workspace folder migration", () => {
     expect(vault.getFile("KiokuFlow/conflict-backups/new.md")).toBe("new backup");
     expect(await vault.adapter.readBinary("KiokuFlow/conflict-backups/same.png")).toEqual(binary);
     expect(await vault.adapter.exists("GemiHub")).toBe(false);
+    expect(vault.trashed).toEqual(expect.arrayContaining([
+      "GemiHub/drive-sync-meta.json",
+      "GemiHub/conflict-backups/same.png",
+    ]));
   });
 
   it("works before the Vault index contains the folders", async () => {
     const { vault, app, migrate } = fixture({ "GemiHub/drive-sync-meta.json": "tracking", "KiokuFlow/drive-sync-meta.json": "new" });
     vi.spyOn(app.vault, "getAbstractFileByPath").mockReturnValue(null);
+    await migrate();
+    expect(vault.getFile("KiokuFlow/drive-sync-meta.json")).toBe("tracking");
+    expect(await vault.adapter.exists("GemiHub")).toBe(false);
+  });
+
+  it("cleans up migrated paths if Obsidian's trash operation leaves them in place", async () => {
+    const { vault, app, migrate } = fixture({ "GemiHub/drive-sync-meta.json": "tracking", "KiokuFlow/drive-sync-meta.json": "new" });
+    vi.spyOn(app.fileManager, "trashFile").mockResolvedValue(undefined);
     await migrate();
     expect(vault.getFile("KiokuFlow/drive-sync-meta.json")).toBe("tracking");
     expect(await vault.adapter.exists("GemiHub")).toBe(false);
