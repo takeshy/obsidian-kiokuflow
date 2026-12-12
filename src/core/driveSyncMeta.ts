@@ -1,3 +1,4 @@
+import { assertRegistrySnapshot } from "../../vendor/kiokuflow-sync-core/src/protocol/registry";
 // Sync metadata management for Google Drive sync.
 // Manages both local (Vault) and remote (Drive) sync metadata.
 // Adapted from kiokuflow's sync-meta.server.ts.
@@ -55,7 +56,13 @@ export async function readLocalSyncMeta(
     const exists = await app.vault.adapter.exists(metaPath);
     if (!exists) return { ...EMPTY_LOCAL_META, files: {}, pathToId: {} };
     const content = await app.vault.adapter.read(metaPath);
-    return JSON.parse(content) as LocalDriveSyncMeta;
+    const meta = JSON.parse(content) as LocalDriveSyncMeta & { checksumCacheVersion?: number };
+    // Older pulls sometimes paired a pending edit's stat with the Drive MD5.
+    // Force a rehash, but keep localMtime as evidence of a prior download.
+    if (meta.checksumCacheVersion !== 1) {
+      for (const entry of Object.values(meta.files)) delete entry.localSize;
+    }
+    return meta;
   } catch (err) {
     console.error("[DriveSync] Failed to read local sync meta:", err);
     return { ...EMPTY_LOCAL_META, files: {}, pathToId: {} };
@@ -72,7 +79,7 @@ export async function writeLocalSyncMeta(
   if (!folderExists) {
     await app.vault.adapter.mkdir(WORKSPACE_FOLDER);
   }
-  await app.vault.adapter.write(metaPath, JSON.stringify(meta, null, 2));
+  await app.vault.adapter.write(metaPath, JSON.stringify({ ...meta, checksumCacheVersion: 1 }, null, 2));
 }
 
 /**
@@ -123,13 +130,15 @@ export function readRemoteSyncMeta(
  * Callers that write repeatedly (push checkpoints) should pass the previously
  * returned ID as `knownFileId` to skip the name lookup on every write.
  */
-export function writeRemoteSyncMeta(
+export async function writeRemoteSyncMeta(
   accessToken: string,
   rootFolderId: string,
   meta: SyncMeta,
   knownFileId?: string | null
 ): Promise<string> {
-  return syncMetaStore.write(accessToken, rootFolderId, meta, { knownFileId });
+  const id = await syncMetaStore.write(accessToken, rootFolderId, meta, { knownFileId });
+  assertRegistrySnapshot(meta, JSON.parse(await readFile(accessToken, id)) as SyncMeta);
+  return id;
 }
 
 /**

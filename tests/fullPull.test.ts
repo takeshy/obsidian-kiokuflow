@@ -175,3 +175,113 @@ describe("Full pull checksum matching", () => {
     expect(vault.getFile("GemiHub/local.md")).toBe("legacy");
   });
 });
+
+describe("Incremental sync after a full pull", () => {
+  it("retains pending edits across unrelated pulls and detects a later conflict", async () => {
+    const { vault, manager, remote } = fixture();
+    remote("a.md", "old", "a");
+    remote("b.md", "old", "b");
+    await manager.fullPull();
+    vault.setFile("a.md", "unsent");
+    remote("b.md", "new", "b");
+    await manager.pull();
+    expect(vault.getFile("b.md")).toBe("new");
+    expect((await manager.computeSyncFileList("push")).files).toEqual([
+      { id: "a", name: "a.md", type: "modified" },
+    ]);
+    remote("a.md", "remote", "a");
+    await manager.pull();
+    expect(manager.syncStatus).toBe("conflict");
+    expect(vault.getFile("a.md")).toBe("unsent");
+  });
+
+  it("blocks a remote rename onto a local file and allows skipping the rename", async () => {
+    const { vault, manager, remote } = fixture();
+    remote("a.md", "old", "a");
+    await manager.fullPull();
+    vault.setFile("b.md", "unsent");
+    remote("b.md", "renamed", "a");
+    remote("other.md", "other", "other");
+    const preview = await manager.computeSyncFileList("pull");
+    expect(preview.files).toContainEqual({ id: "a", name: "b.md", type: "conflict", ignorable: true });
+    await manager.pull();
+    expect(manager.syncStatus).toBe("error");
+    expect(vault.getFile("a.md")).toBe("old");
+    expect(vault.getFile("b.md")).toBe("unsent");
+    await manager.pull(new Set(["a"]), preview.revision);
+    expect(manager.syncStatus).toBe("idle");
+    expect(vault.getFile("other.md")).toBe("other");
+    expect(vault.getFile("a.md")).toBe("old");
+    expect(vault.getFile("b.md")).toBe("unsent");
+  });
+
+  it("does not remove newly excluded files on remote deletion or rename", async () => {
+    const { vault, manager, remote, meta } = fixture();
+    remote("a.md", "old", "a");
+    remote("b.md", "old", "b");
+    await manager.fullPull();
+    manager.settings.excludePatterns = ["a.md", "private/"];
+    vault.setFile("a.md", "unsent");
+    delete meta.files.a;
+    remote("private/b.md", "renamed", "b");
+    remote("other.md", "other", "other");
+    const preview = await manager.computeSyncFileList("pull");
+    expect(preview.files.map(f => f.name)).toEqual(["other.md"]);
+    await manager.pull(undefined, preview.revision);
+    expect(manager.syncStatus).toBe("idle");
+    expect(vault.getFile("a.md")).toBe("unsent");
+    expect(vault.getFile("b.md")).toBe("old");
+    expect(vault.trashed).toEqual([]);
+  });
+
+  it("adopts a replacement ID without deleting the path", async () => {
+    const { vault, manager, remote, meta, tracking } = fixture();
+    remote("a.md", "old", "a");
+    await manager.fullPull();
+    delete meta.files.a;
+    remote("a.md", "new", "replacement");
+    await manager.pull();
+    expect(vault.getFile("a.md")).toBe("new");
+    expect(tracking().pathToId).toEqual({ "a.md": "replacement" });
+    expect(vault.trashed).toEqual([]);
+  });
+
+  it("rejects a deletion added after the preview", async () => {
+    const { vault, manager, remote, meta } = fixture();
+    remote("a.md", "old", "a");
+    await manager.fullPull();
+    const preview = await manager.computeSyncFileList("pull");
+    delete meta.files.a;
+    await manager.pull(undefined, preview.revision);
+    expect(manager.syncStatus).toBe("error");
+    expect(vault.getFile("a.md")).toBe("old");
+  });
+
+  it("does not apply deletions after a partial scan", async () => {
+    const { vault, manager, remote, meta } = fixture();
+    remote("a.md", "old", "a");
+    await manager.fullPull();
+    delete meta.files.a;
+    vi.spyOn(vault.adapter, "list").mockRejectedValueOnce(new Error("I/O error"));
+    await manager.pull();
+    expect(manager.syncStatus).toBe("error");
+    expect(vault.getFile("a.md")).toBe("old");
+  });
+});
+
+it("rehashes an unsent edit hidden by a legacy pull's cached stats", async () => {
+  const { vault, manager, remote } = fixture({ "note.md": "unsent" });
+  remote("note.md", "synced", "id");
+  const stat = (await vault.adapter.stat("note.md"))!;
+  vault.setFile("KiokuFlow/drive-sync-meta.json", JSON.stringify({
+    lastUpdatedAt: "old", pathToId: { "note.md": "id" },
+    files: { id: { name: "note.md", md5Checksum: md5HashString("synced"), modifiedTime: "old", localMtime: stat.mtime, localSize: stat.size } },
+  }));
+  expect((await manager.computeSyncFileList("push")).files).toEqual([
+    { id: "id", name: "note.md", type: "modified" },
+  ]);
+  remote("note.md", "new", "id");
+  await manager.pull();
+  expect(manager.syncStatus).toBe("conflict");
+  expect(vault.getFile("note.md")).toBe("unsent");
+});

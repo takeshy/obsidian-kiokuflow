@@ -297,9 +297,9 @@ export class DriveSyncUIManager {
       if (!modalResult.confirmed) return;
 
       if (direction === "push") {
-        await mgr.push();
+        await mgr.push(result.revision);
       } else {
-        await mgr.pull(modalResult.ignoredIds);
+        await mgr.pull(modalResult.ignoredIds, result.revision);
       }
 
       if (mgr.syncStatus === "conflict") {

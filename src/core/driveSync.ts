@@ -28,6 +28,8 @@ import {
   type SyncDiff,
   type ConflictInfo,
 } from "./syncDiff";
+import { occupiedRenameTargets, rebindReplacements } from "../../vendor/kiokuflow-sync-core/src/protocol/sync-plan";
+import { assertRegistrySnapshot } from "../../vendor/kiokuflow-sync-core/src/protocol/registry";
 import { syncMetaSnapshotChanged } from "../../vendor/kiokuflow-sync-core/src/protocol";
 import {
   readLocalSyncMeta,
@@ -111,6 +113,7 @@ export interface SyncFileListItem {
 }
 
 export interface SyncFileListResult {
+  revision?: string;
   files: SyncFileListItem[];
   hasRemoteChanges: boolean;  // true when remote has unpulled changes
 }
@@ -156,6 +159,16 @@ function isValidVaultPath(path: string): boolean {
   if (!path || path.startsWith("/") || path.startsWith("\\")) return false;
   const parts = path.split("/");
   return parts.every(p => p !== ".." && p !== "." && p.length > 0);
+}
+
+function planRevision(local: LocalDriveSyncMeta, remote: SyncMeta | null, checksums: Map<string, string>): string {
+  const byId = (a: [string, unknown], b: [string, unknown]) => a[0].localeCompare(b[0]);
+  return md5HashString(JSON.stringify([
+    Object.entries(local.pathToId).sort(byId),
+    Object.entries(local.files).sort(byId),
+    Object.entries(remote?.files ?? {}).sort(byId),
+    [...checksums].sort(byId),
+  ]));
 }
 
 const CONCURRENCY = 5;
@@ -491,13 +504,8 @@ export class DriveSyncManager {
     const directories = ["/"];
     while (directories.length > 0) {
       const dir = directories.shift()!;
-      let listed: { files: string[]; folders: string[] };
-      try {
-        listed = await adapter.list(dir);
-      } catch (err) {
-        console.warn(`[DriveSync] list failed for ${dir || "/"}:`, err);
-        continue;
-      }
+      // An incomplete scan cannot distinguish unreadable files from deletions.
+      const listed = await adapter.list(dir);
       for (const folderPath of listed.folders) {
         // Append "/" so prefix-based exclusions (e.g. "history/", configDir)
         // match against bare folder paths returned by adapter.list.
@@ -509,12 +517,9 @@ export class DriveSyncManager {
       );
       for (let i = 0; i < candidates.length; i += CONCURRENCY) {
         await Promise.all(candidates.slice(i, i + CONCURRENCY).map(async (filePath) => {
-          try {
-            const stat = await adapter.stat(filePath);
-            if (stat?.type === "file") out.push({ path: filePath, stat: { mtime: stat.mtime, size: stat.size } });
-          } catch (err) {
-            console.warn(`[DriveSync] stat failed for ${filePath}:`, err);
-          }
+          const stat = await adapter.stat(filePath);
+          if (stat?.type !== "file") throw new Error(`Vault changed while scanning: ${filePath}`);
+          out.push({ path: filePath, stat: { mtime: stat.mtime, size: stat.size } });
         }));
       }
     }
@@ -536,7 +541,7 @@ export class DriveSyncManager {
     return {
       lastUpdatedAt: remoteMeta.lastUpdatedAt,
       files: Object.fromEntries(
-        Object.entries(remoteMeta.files).filter(([, f]) => !isGoogleWorkspaceMimeType(f.mimeType))
+        Object.entries(remoteMeta.files).filter(([, f]) => !isGoogleWorkspaceMimeType(f.mimeType) && !this.isExcludedPath(f.name) && isValidVaultPath(f.name))
       ),
     };
   }
@@ -545,22 +550,20 @@ export class DriveSyncManager {
     localMeta: LocalDriveSyncMeta,
     remoteMeta: SyncMeta | null
   ): LocalDriveSyncMeta {
-    if (!remoteMeta) return localMeta;
-    const ignoredIds = new Set(
-      Object.entries(remoteMeta.files)
-        .filter(([, f]) => isGoogleWorkspaceMimeType(f.mimeType))
-        .map(([id]) => id)
-    );
-    if (ignoredIds.size === 0) return localMeta;
-    return {
+    const ignoredIds = new Set<string>();
+    for (const [path, id] of Object.entries(localMeta.pathToId)) {
+      if (this.isExcludedPath(path) || !isValidVaultPath(path)) ignoredIds.add(id);
+    }
+    for (const [id, file] of Object.entries(remoteMeta?.files ?? {})) {
+      if (isGoogleWorkspaceMimeType(file.mimeType) || this.isExcludedPath(file.name) || !isValidVaultPath(file.name)) ignoredIds.add(id);
+    }
+    const tracked = {
       lastUpdatedAt: localMeta.lastUpdatedAt,
-      files: Object.fromEntries(
-        Object.entries(localMeta.files).filter(([id]) => !ignoredIds.has(id))
-      ),
-      pathToId: Object.fromEntries(
-        Object.entries(localMeta.pathToId).filter(([, id]) => !ignoredIds.has(id))
-      ),
+      files: Object.fromEntries(Object.entries(localMeta.files).filter(([id]) => !ignoredIds.has(id))),
+      pathToId: Object.fromEntries(Object.entries(localMeta.pathToId).filter(([, id]) => !ignoredIds.has(id))),
     };
+    return rebindReplacements(tracked, this.getObsidianSyncableRemoteMeta(remoteMeta)?.files ?? {},
+      Platform.isWin || Platform.isMacOS || Platform.isIosApp);
   }
 
   /**
@@ -636,7 +639,7 @@ export class DriveSyncManager {
             this.vaultChecksums.set(file.path, { mtime, size, checksum });
           }
         } catch (err) {
-          console.warn(`[DriveSync] Skipping file (read error): ${file.path}`, err);
+          throw new Error(`Failed to read ${file.path}: ${formatError(err)}`);
         }
       }));
     }
@@ -859,6 +862,20 @@ export class DriveSyncManager {
 
     const renames: CatchAllRenamePlan[] = [];
     const blockedRenames: CatchAllBlockedRename[] = [];
+    // Ordinary remote renames go through toPull, bypassing fallback renames.
+    // Protect untracked targets and targets owned by another pending edit.
+    const moves: [string, string][] = [];
+    for (const id of diff.toPull) {
+      const from = idToPath[id];
+      const to = remoteMeta.files[id]?.name;
+      if (from && to && !ignoredIds?.has(id)) moves.push([from, to]);
+    }
+    const occupied = occupiedRenameTargets(moves, checksums.keys(), Platform.isWin || Platform.isMacOS || Platform.isIosApp);
+    for (const [oldPath, newPath] of moves) {
+      if (occupied.has(newPath) && !plannedRemovals.has(newPath.toLowerCase())) {
+        blockedRenames.push({ fileId: localMeta.pathToId[oldPath], oldPath, newPath });
+      }
+    }
     for (const rename of rawRenames) {
       const targetOwnerId = localMeta.pathToId[rename.newPath]
         ?? pathToIdLowerMap.get(rename.newPath.toLowerCase());
@@ -1240,9 +1257,14 @@ export class DriveSyncManager {
         if (localChecksum && remoteChecksum && localChecksum === remoteChecksum) continue;
         files.push({ id, name, type: "new" });
       }
+      const blocked = new Set(catchAllPlan?.blockedRenames.map(item => item.fileId));
       for (const id of diff.toPull) {
-        const name = idToPath[id] || remoteFiles[id]?.name || id;
-        files.push({ id, name, type: "modified", ignorable: true });
+        if (blocked.has(id)) continue;
+        const oldName = idToPath[id];
+        const name = remoteFiles[id]?.name || oldName || id;
+        files.push(oldName && oldName !== name
+          ? { id, name, oldName, type: "renamed", ignorable: true }
+          : { id, name, type: "modified", ignorable: true });
       }
       for (const id of diff.localOnly) {
         if (!(id in syncLocalMeta.files)) continue;
@@ -1288,14 +1310,14 @@ export class DriveSyncManager {
       (catchAllPlan?.renames.length ?? 0) > 0 ||
       (catchAllPlan?.blockedRenames.length ?? 0) > 0;
 
-    return { files: filtered, hasRemoteChanges };
+    return { files: filtered, hasRemoteChanges, revision: planRevision(syncLocalMeta, syncRemoteMeta, checksums) };
   }
 
   // ========================================
   // Push
   // ========================================
 
-  async push(): Promise<void> {
+  async push(previewRevision?: string): Promise<void> {
     if (this.syncLock) {
       console.warn("[DriveSync] push skipped: sync already in progress");
       return;
@@ -1322,6 +1344,10 @@ export class DriveSyncManager {
       const vaultFiles = await this.getAllVaultFiles();
       const { checksums, vaultStats } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta);
       const { modifiedIds, newPaths, renames, deletedIds } = this.findLocallyModifiedFiles(syncLocalMeta, checksums);
+
+      if (previewRevision && previewRevision !== planRevision(syncLocalMeta, syncRemoteMeta, checksums)) {
+        throw new Error("Sync changes no longer match the preview. Check again before continuing.");
+      }
 
       // 3. Compute diff
       const renamedFileIds = new Set<string>();
@@ -1374,13 +1400,17 @@ export class DriveSyncManager {
       // time-throttled; anything newer than the last checkpoint is recovered by
       // readReconciledRemoteMeta() adopting the untracked uploads.
       const metaRef = remoteMeta;
+      let expectedRegistry = JSON.parse(JSON.stringify(metaRef)) as SyncMeta;
       let metaFileId: string | null = null;
       let lastCheckpointAt = Date.now();
       const checkpointRemoteMeta = async (force = false): Promise<void> => {
         if (!force && Date.now() - lastCheckpointAt < PUSH_CHECKPOINT_INTERVAL_MS) return;
         metaRef.lastUpdatedAt = new Date().toISOString();
         accessToken = (await this.getTokens()).accessToken;
+        const latest = await readRemoteSyncMeta(accessToken, rootFolderId);
+        if (latest || Object.keys(expectedRegistry.files).length) assertRegistrySnapshot(expectedRegistry, latest);
         metaFileId = await writeRemoteSyncMeta(accessToken, rootFolderId, metaRef, metaFileId);
+        expectedRegistry = JSON.parse(JSON.stringify(metaRef)) as SyncMeta;
         lastCheckpointAt = Date.now();
       };
 
@@ -1558,7 +1588,7 @@ export class DriveSyncManager {
     previousEntry?: FileSyncMeta
   ): Promise<{ oldContent: string | null; newContent: string | null }> {
     // Read via adapter so Obsidian-unindexed extensions (html, css, js, etc.) upload.
-    if (!(await this.app.vault.adapter.exists(vaultPath))) return { oldContent: null, newContent: null };
+    if (!(await this.app.vault.adapter.exists(vaultPath))) throw new Error(`File disappeared during push: ${vaultPath}`);
 
     const mimeType = getMimeType(vaultPath);
     const isBinary = isBinaryExtension(vaultPath);
@@ -1617,7 +1647,7 @@ export class DriveSyncManager {
   // Pull
   // ========================================
 
-  async pull(ignoredIds?: Set<string>): Promise<void> {
+  async pull(ignoredIds?: Set<string>, previewRevision?: string): Promise<void> {
     if (this.syncLock) {
       console.warn("[DriveSync] pull skipped: sync already in progress");
       return;
@@ -1646,8 +1676,12 @@ export class DriveSyncManager {
 
       // 2. Compute vault checksums and find modified files
       const vaultFiles = await this.getAllVaultFiles();
-      const { checksums } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta);
+      const { checksums, vaultStats } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta);
       const { modifiedIds, newPaths, renames, deletedIds } = this.findLocallyModifiedFiles(syncLocalMeta, checksums);
+
+      if (previewRevision && previewRevision !== planRevision(syncLocalMeta, syncRemoteMeta, checksums)) {
+        throw new Error("Sync changes no longer match the preview. Check again before continuing.");
+      }
 
       // 3. Compute diff
       const diff = computeSyncDiff(syncLocalMeta, syncRemoteMeta, modifiedIds);
@@ -1705,7 +1739,7 @@ export class DriveSyncManager {
         const first = catchAllPlan.blockedRenames[0];
         const count = catchAllPlan.blockedRenames.length;
         const detail = count === 1 ? first.newPath : `${first.newPath} (+${count - 1} more)`;
-        throw new Error(`Remote rename target is already tracked locally: ${detail}`);
+        throw new Error(`Remote rename target already exists locally. Move it or ignore this rename: ${detail}`);
       }
 
       // 4. Handle conflicts
@@ -1732,7 +1766,7 @@ export class DriveSyncManager {
       }
 
       // 5. Process the diff
-      const cleanup = await this.applyPullDiff(accessToken, rootFolderId, syncLocalMeta, syncRemoteMeta, diff, catchAllPlan, renames, checksums, ignoredIds);
+      const cleanup = await this.applyPullDiff(accessToken, rootFolderId, syncLocalMeta, syncRemoteMeta, diff, catchAllPlan, renames, checksums, vaultStats, ignoredIds);
 
       this.syncStatus = "idle";
       const ignoredCount = ignoredIds?.size ?? 0;
@@ -1773,6 +1807,7 @@ export class DriveSyncManager {
    * Returns true if a file was actually removed.
    */
   private async trashByPath(path: string): Promise<boolean> {
+    if (this.isExcludedPath(path) || !isValidVaultPath(path)) throw new Error(`Cannot remove excluded or invalid path: ${path}`);
     const file = this.app.vault.getAbstractFileByPath(path);
     if (file instanceof TFile) {
       try {
@@ -1806,8 +1841,9 @@ export class DriveSyncManager {
     remoteMeta: SyncMeta,
     diff: SyncDiff,
     catchAllPlan: CatchAllPullPlan,
-    renames: Map<string, string> = new Map(),
-    checksums: Map<string, string> = new Map(),
+    renames: Map<string, string>,
+    checksums: Map<string, string>,
+    scannedStats: Map<string, { mtime: number; size: number }>,
     ignoredIds?: Set<string>
   ): Promise<{ cleanupDeleted: number; cleanupRenamed: number }> {
     const idToPath = buildIdToPathMap(localMeta);
@@ -1830,7 +1866,9 @@ export class DriveSyncManager {
           ?? (checksums.has(trackedPath)
             ? trackedPath
             : diskPathByLower.get(trackedPath.toLowerCase()) ?? trackedPath);
+        await this.verifyBeforePull(target, checksums);
         await this.trashByPath(target);
+        checksums.delete(target);
         delete localMeta.pathToId[trackedPath];
       }
       delete localMeta.files[fileId];
@@ -1845,7 +1883,9 @@ export class DriveSyncManager {
       const remotePath = remoteMeta.files[fileId]?.name;
       if (oldPath && remotePath && oldPath !== remotePath
           && oldPath.toLowerCase() !== remotePath.toLowerCase()) {
+        await this.verifyBeforePull(oldPath, checksums);
         await this.trashByPath(oldPath);
+        checksums.delete(oldPath);
         delete localMeta.pathToId[oldPath];
       }
     }
@@ -1858,7 +1898,7 @@ export class DriveSyncManager {
       const batch = filesToPull.slice(i, i + CONCURRENCY);
       accessToken = (await this.getTokens()).accessToken;
       await Promise.all(batch.map(async (fileId) => {
-        await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta);
+        await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta, checksums);
       }));
     }
 
@@ -1877,7 +1917,9 @@ export class DriveSyncManager {
 
     for (const item of catchAllPlan.renames) {
       if (ignoredIds?.has(item.fileId)) continue;
+      await this.verifyBeforePull(item.oldPath, checksums);
       await this.trashByPath(item.oldPath);
+      checksums.delete(item.oldPath);
       delete localMeta.pathToId[item.oldPath];
       if (item.backupExistingTarget) {
         if (await this.app.vault.adapter.exists(item.newPath)) {
@@ -1899,7 +1941,7 @@ export class DriveSyncManager {
       const batch = additionalDownloads.slice(i, i + CONCURRENCY);
       accessToken = (await this.getTokens()).accessToken;
       await Promise.all(batch.map(async (fileId) => {
-        await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta);
+        await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta, checksums);
       }));
     }
 
@@ -1907,19 +1949,37 @@ export class DriveSyncManager {
     // local copy was deliberately left alone, so adopting the remote name and
     // checksum here would map them to a path they do not occupy and make the
     // next push overwrite whichever file actually lives there.
-    const vaultStats = new Map<string, { mtime: number; size: number }>();
-    for (const f of await this.getAllVaultFiles()) {
-      vaultStats.set(f.path, { mtime: f.stat.mtime, size: f.stat.size });
+    const applied = new Set([...filesToPull, ...additionalDownloads]);
+    const preserved = new Set([...diff.toPush, ...(ignoredIds ?? [])]);
+    const vaultStats = await this.statTouchedPaths(new Set(
+      Object.entries(localMeta.pathToId).filter(([, id]) => applied.has(id)).map(([path]) => path)
+    ));
+    // Only cache stats captured alongside a verified checksum. Untouched
+    // files may have been edited while another download was in flight.
+    for (const [path, id] of Object.entries(localMeta.pathToId)) {
+      const stats = scannedStats.get(path);
+      if (stats && !applied.has(id) && checksums.get(path) === remoteMeta.files[id]?.md5Checksum) {
+        vaultStats.set(path, stats);
+      }
     }
     const updatedLocalMeta = toLocalSyncMeta(
       this.getObsidianSyncableRemoteMeta(remoteMeta) ?? remoteMeta,
       localMeta,
       vaultStats,
-      ignoredIds
+      // A pending edit must retain its original stats. Pairing the current
+      // mtime with the remote checksum would hide that edit on the next scan.
+      preserved
     );
     await writeLocalSyncMeta(this.app, updatedLocalMeta);
 
     return { cleanupDeleted: cleanupDeleteCount, cleanupRenamed: cleanupRenameCount };
+  }
+
+  private async verifyBeforePull(path: string, scanned: Map<string, string>): Promise<void> {
+    const current = await this.readLocalWithChecksum(path);
+    if (current?.checksum !== scanned.get(path)) {
+      throw new Error(`Local file changed during pull: ${path}. Check changes again.`);
+    }
   }
 
   /**
@@ -1930,7 +1990,8 @@ export class DriveSyncManager {
     _rootFolderId: string,
     fileId: string,
     remoteMeta: SyncMeta,
-    localMeta: LocalDriveSyncMeta
+    localMeta: LocalDriveSyncMeta,
+    scanned?: Map<string, string>
   ): Promise<void> {
     const fileMeta = remoteMeta.files[fileId];
     if (!fileMeta) return;
@@ -1970,6 +2031,7 @@ export class DriveSyncManager {
     const existingFile = this.app.vault.getAbstractFileByPath(vaultPath);
     if (isBinary) {
       const content = await drive.readFileRaw(accessToken, fileId);
+      if (scanned) await this.verifyBeforePull(existingFile instanceof TFile ? existingFile.path : vaultPath, scanned);
       if (existingFile instanceof TFile) {
         await this.app.vault.modifyBinary(existingFile, content);
         actualPath = existingFile.path;
@@ -1978,6 +2040,7 @@ export class DriveSyncManager {
           const created = await this.app.vault.createBinary(vaultPath, content);
           actualPath = created.path;
         } catch {
+          if (scanned) await this.verifyBeforePull(vaultPath, scanned);
           // File may already exist on disk; fall back to adapter write
           await this.app.vault.adapter.writeBinary(vaultPath, content);
           // On case-insensitive FS, the actual path may differ from vaultPath
@@ -1987,6 +2050,7 @@ export class DriveSyncManager {
       }
     } else {
       const content = await drive.readFile(accessToken, fileId);
+      if (scanned) await this.verifyBeforePull(existingFile instanceof TFile ? existingFile.path : vaultPath, scanned);
       if (existingFile instanceof TFile) {
         await this.app.vault.modify(existingFile, content);
         actualPath = existingFile.path;
@@ -1995,6 +2059,7 @@ export class DriveSyncManager {
           const created = await this.app.vault.create(vaultPath, content);
           actualPath = created.path;
         } catch {
+          if (scanned) await this.verifyBeforePull(vaultPath, scanned);
           // File may already exist on disk; fall back to adapter write
           await this.app.vault.adapter.write(vaultPath, content);
           // On case-insensitive FS, the actual path may differ from vaultPath
@@ -2208,7 +2273,9 @@ export class DriveSyncManager {
       // checksum scan, immediately before uploads begin.
       const existingRemoteMeta = await readRemoteSyncMeta(accessToken, rootFolderId);
       const existingRemoteFiles = await drive.listUserFiles(accessToken, rootFolderId);
-      const reusableRemoteIds = new Set(existingRemoteFiles.map((file) => file.id));
+      const reusableRemoteIds = new Set(existingRemoteFiles
+        .filter(file => !this.isExcludedPath(file.name) && !isGoogleWorkspaceMimeType(file.mimeType))
+        .map(file => file.id));
 
       // Build fresh remote meta (full push = local is authoritative for
       // Obsidian-syncable files, but preserves Google Workspace files for kiokuflow).
@@ -2216,7 +2283,7 @@ export class DriveSyncManager {
         lastUpdatedAt: new Date().toISOString(),
         files: Object.fromEntries(
           existingRemoteFiles
-            .filter((file) => isGoogleWorkspaceMimeType(file.mimeType))
+            .filter((file) => isGoogleWorkspaceMimeType(file.mimeType) || this.isExcludedPath(file.name))
             .map((file) => {
               const prev = existingRemoteMeta?.files[file.id];
               return [file.id, {
@@ -2240,13 +2307,17 @@ export class DriveSyncManager {
       // the plugin performs and can outlast both the token and the session.
       let uploadedCount = 0;
       const allPaths = vaultFiles.map(f => f.path);
+      let expectedRegistry = existingRemoteMeta;
       let metaFileId: string | null = null;
       let lastCheckpointAt = Date.now();
       const checkpointRemoteMeta = async (force = false): Promise<void> => {
         if (!force && Date.now() - lastCheckpointAt < PUSH_CHECKPOINT_INTERVAL_MS) return;
         remoteMeta.lastUpdatedAt = new Date().toISOString();
         accessToken = (await this.getTokens()).accessToken;
+        const latest = await readRemoteSyncMeta(accessToken, rootFolderId);
+        if (latest || expectedRegistry) assertRegistrySnapshot(expectedRegistry ?? { files: {} }, latest);
         metaFileId = await writeRemoteSyncMeta(accessToken, rootFolderId, remoteMeta, metaFileId);
+        expectedRegistry = JSON.parse(JSON.stringify(remoteMeta)) as SyncMeta;
         lastCheckpointAt = Date.now();
       };
 
@@ -2367,7 +2438,15 @@ export class DriveSyncManager {
           failed++;
           continue;
         }
-        items.push({ fileId, vaultPath: idToPath[fileId] || conflict.fileName, conflict });
+        const vaultPath = idToPath[fileId] || conflict.fileName;
+        const destination = remoteMeta.files[fileId]?.name;
+        if (this.isExcludedPath(vaultPath) || (destination && this.isExcludedPath(destination))) {
+          throw new Error(`Cannot resolve excluded file: ${vaultPath}`);
+        }
+        if (destination && destination !== vaultPath && await this.app.vault.adapter.exists(destination)) {
+          throw new Error(`Remote rename target already exists locally: ${destination}`);
+        }
+        items.push({ fileId, vaultPath, conflict });
       }
 
       let lastCheckpointAt = Date.now();
@@ -2469,6 +2548,7 @@ export class DriveSyncManager {
       succeeded = false;
       this.lastError = formatError(err);
       console.warn("[DriveSync] Failed to write remote meta after conflict resolution:", err);
+      return false;
     }
     try {
       const vaultStats = await this.statTouchedPaths(ctx.touchedPaths);
