@@ -1,4 +1,25 @@
 const en: Record<string, string> = {
+  "merge.local": "Local",
+  "merge.remote": "Remote",
+  "merge.result": "Merged version",
+  "merge.offline": "{{name}} (offline)",
+  "merge.missingProvider": "Select an active AI provider in Drive sync settings.",
+  "merge.missingModel": "Select a text model in {{name}}.",
+  "merge.noNewline": "No newline at end of file",
+  "merge.stale": "The merge preview is stale or empty. Create a new suggestion.",
+  "merge.title": "AI merge for Markdown",
+  "merge.help": "Send overlapping Markdown or Timeline passages to the selected AI on request, or automatically when conflicts open. Only verified merges apply automatically. AI charges may apply.",
+  "merge.off": "Off",
+  "merge.review": "Review first",
+  "merge.auto": "Automatic",
+  "merge.provider": "Merge provider",
+  "merge.providerHelp": "Uses the default text model of a Dashboard Hub compatible plugin.",
+  "merge.only": "Use the only active provider",
+  "merge.hint": "Only overlapping passages go to AI. Applying opens the note for editing. Undo in that tab with Ctrl+Z or Cmd+Z.",
+  "merge.undo": "Merge applied. Undo in the note with Ctrl+Z or Cmd+Z, then push to update Drive.",
+  "merge.failed": "Cannot merge safely. Check the provider and Drive revisions or resolve manually.",
+  "merge.apply": "Apply merge",
+  "merge.suggest": "Suggest merge",
   // common
   "common.cancel": "Cancel",
   "common.close": "Close",
@@ -208,6 +229,27 @@ const en: Record<string, string> = {
 };
 
 const ja: Record<string, string> = {
+  "merge.local": "ローカル",
+  "merge.remote": "リモート",
+  "merge.result": "マージ結果",
+  "merge.offline": "{{name}}（オフライン）",
+  "merge.missingProvider": "Drive同期設定で有効なAIプロバイダーを選択してください。",
+  "merge.missingModel": "{{name}}でテキストモデルを選択してください。",
+  "merge.noNewline": "ファイル末尾に改行がありません",
+  "merge.stale": "マージ案が古いか空です。もう一度マージ案を作成してください。",
+  "merge.title": "MarkdownのAIマージ",
+  "merge.help": "MarkdownやTimelineの競合箇所だけを選択中のAIに送信します。自動では競合画面を開くと送信し、検証できた案だけを適用します。AI利用料がかかる場合があります。",
+  "merge.off": "オフ",
+  "merge.review": "確認あり",
+  "merge.auto": "自動",
+  "merge.provider": "マージ用AI",
+  "merge.providerHelp": "Dashboard Hub対応プラグインの既定のテキストモデルを使います。",
+  "merge.only": "有効なプロバイダーが1つの場合のみ使用",
+  "merge.hint": "競合した本文だけをAIに送信します。適用時にノートが開き、そのタブでCtrl+Z（Macは⌘Z）で戻せます。",
+  "merge.undo": "マージしました。ノートでCtrl+Z（Macは⌘Z）を押すと元に戻せます。Driveへの反映は次回のPush時です。",
+  "merge.failed": "安全に統合できません。AI設定とDriveの版履歴を確認するか、手動で解消してください。",
+  "merge.apply": "マージ案を適用",
+  "merge.suggest": "マージ案を作成",
   // common
   "common.cancel": "キャンセル",
   "common.close": "閉じる",
@@ -418,17 +460,13 @@ const ja: Record<string, string> = {
 
 const locales: Record<string, Record<string, string>> = { en, ja };
 
-let cachedLocale: string | null = null;
-
 function getLocale(): string {
-  if (cachedLocale !== null) return cachedLocale;
   try {
     const w = window as Window & { moment?: { locale: () => string } };
-    cachedLocale = w.moment?.locale()?.split("-")[0] ?? "en";
+    return w.moment?.locale()?.toLowerCase().split(/[-_]/)[0] ?? "en";
   } catch {
-    cachedLocale = "en";
+    return "en";
   }
-  return cachedLocale;
 }
 
 export function t(key: string, vars?: Record<string, string>): string {

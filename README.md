@@ -6,6 +6,14 @@ Sync vault files with your kiokuflow workspace on Google Drive. Preview changes 
 
 Sync requires a Google account connected to kiokuflow. The external sync token is free on every kiokuflow plan. The plugin transfers files and sync metadata directly between your vault and Google Drive. It contacts your kiokuflow server to renew Google access. [kiokuflow](https://kiokuflow.net)
 
+## AI merge for Markdown and Timeline
+
+Enable a Dashboard Hub v1 text rewrite provider such as LLM Hub or Gemini Helper. Dashboard Hub itself is optional. If several providers are active, choose one in Drive sync settings. The default is **Review first**.
+
+Select **Suggest merge** in the conflict dialog. The plugin retrieves a Drive revision matching the last synced checksum, merges independent edits locally, and sends only overlapping passages to the provider's default text model. Review the differences against both versions, edit the draft if needed, then select **Apply merge**. The plugin opens the note in edit mode and applies the merge as one edit. Use Ctrl+Z (Cmd+Z on Mac) in that tab before closing it, then push to reflect the undo on Drive. No additional merge backup files are created.
+
+**Automatic** starts when the conflict dialog opens. It applies AI output only when independent insertions reproduce it exactly. Encrypted files and missing revisions require manual resolution. AI usage charges may apply. Select **Off** to disable AI merging.
+
 ## What is kiokuflow?
 
 [kiokuflow](https://kiokuflow.net) is a web application that turns Google Gemini into a personal AI assistant integrated with your Google Drive.

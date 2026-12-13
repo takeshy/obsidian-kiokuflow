@@ -49,6 +49,28 @@ export function getDriveSyncSettings(ctx: SettingsContext): DriveSyncSetting[] {
     );
   });
 
+  add(t("merge.title"), t("merge.help"), enabled, setting => {
+    setting.addDropdown(dropdown => dropdown.addOption("off", t("merge.off"))
+      .addOption("review", t("merge.review")).addOption("auto", t("merge.auto"))
+      .setValue(driveSync.mergeMode ?? "review").onChange(async value => {
+        driveSync.mergeMode = value === "auto" || value === "off" ? value : "review";
+        await plugin.saveSettings();
+      }));
+  });
+  add(t("merge.provider"), t("merge.providerHelp"), enabled, setting => {
+    setting.addDropdown(dropdown => {
+      dropdown.addOption("", t("merge.only"));
+      for (const [id, provider] of plugin.mergeProviders.providers) dropdown.addOption(id, provider.name);
+      if (driveSync.mergeProvider && !plugin.mergeProviders.providers.has(driveSync.mergeProvider)) {
+        dropdown.addOption(driveSync.mergeProvider, t("merge.offline", { name: driveSync.mergeProvider }));
+      }
+      dropdown.setValue(driveSync.mergeProvider ?? "").onChange(async value => {
+        driveSync.mergeProvider = value;
+        await plugin.saveSettings();
+      });
+    });
+  });
+
   add(t("driveSync.passwordSecret"), t("driveSync.passwordSecretDesc"), enabled, (setting) => {
     setting.addComponent((el) => new SecretComponent(app, el)
       .setValue(driveSync.passwordSecretId)

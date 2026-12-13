@@ -50,6 +50,7 @@ export function requestUrl(): never {
   throw new Error("requestUrl is not available in tests; mock the Drive module instead.");
 }
 
+export class MarkdownView {}
 export class Modal {}
 export class Setting {}
 export class App {}

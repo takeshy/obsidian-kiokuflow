@@ -2,11 +2,13 @@
 // Shows conflicts and lets user choose local or remote for each file.
 
 import { Modal, App, Setting, Notice, TFile } from "obsidian";
+import type { MergePreview } from "src/markdownMerge";
 import { createTwoFilesPatch } from "diff";
 import type { ConflictInfo } from "src/core/syncDiff";
 import type { DriveSyncManager } from "src/core/driveSync";
 import { isBinaryExtension } from "src/core/driveSyncUtils";
 import { t } from "src/i18n";
+import { MergeProviderError } from "src/mergeProviders";
 import { formatError } from "src/utils/error";
 
 interface DiffState {
@@ -21,6 +23,9 @@ export class DriveSyncConflictModal extends Modal {
   private conflicts: ConflictInfo[];
   private onAllResolved: () => void;
   private resolving = false;
+  private pending = false;
+  private readonly controller = new AbortController();
+  private readonly previews = new Map<string, MergePreview | null>();
   private diffStates: Record<string, DiffState> = {};
   private statusEl: HTMLElement | null = null;
   private progress: { done: number; total: number } | null = null;
@@ -57,6 +62,11 @@ export class DriveSyncConflictModal extends Modal {
 
     for (const conflict of this.conflicts) {
       this.renderConflictItem(listEl, conflict);
+    }
+
+    if (!this.resolving && !this.pending && this.syncManager.mergeMode === "auto") {
+      const next = this.conflicts.find(c => this.canMerge(c) && !this.previews.has(c.fileId));
+      if (next) void this.suggest(next, true);
     }
 
     // Bulk actions
@@ -107,7 +117,7 @@ export class DriveSyncConflictModal extends Modal {
     const isEditDelete = conflict.isEditDelete;
     const desc = isEditDelete
       ? t("driveSync.localEditRemoteDelete")
-      : `Local: ${conflict.localChecksum.slice(0, 8)}... | Remote: ${conflict.remoteChecksum.slice(0, 8)}...`;
+      : `${t("merge.local")}: ${conflict.localChecksum.slice(0, 8)}... | ${t("merge.remote")}: ${conflict.remoteChecksum.slice(0, 8)}...`;
 
     const itemEl = container.createDiv({ cls: "kiokuflow-conflict-item" });
 
@@ -169,10 +179,59 @@ export class DriveSyncConflictModal extends Modal {
       );
     }
 
+    if (this.canMerge(conflict)) {
+      const preview = this.previews.get(conflict.fileId);
+      if (preview) {
+        const editor = itemEl.createEl("textarea", { cls: "kiokuflow-merge-editor" });
+        editor.value = preview.content;
+        editor.rows = 6;
+        editor.setAttribute("aria-label", t("merge.result"));
+        const diffs = itemEl.createDiv();
+        const refresh = () => {
+          diffs.empty();
+          for (const [name, text] of [[t("merge.local"), preview.local], [t("merge.remote"), preview.remote]]) {
+            const details = diffs.createEl("details");
+            details.createEl("summary", { text: name + " → " + t("merge.result") });
+            this.renderDiffView(details, createTwoFilesPatch(name, t("merge.result"), text, preview.content));
+          }
+        };
+        editor.addEventListener("input", () => { preview.content = editor.value; refresh(); });
+        refresh();
+        setting.addButton(btn => btn.setButtonText(t("merge.apply")).setDisabled(this.resolving)
+          .onClick(() => { if (preview.content.trim()) void this.runResolve([conflict.fileId], "local", preview); }));
+      } else {
+        itemEl.createEl("p", { cls: "setting-item-description", text: t(preview === null ? "merge.failed" : "merge.hint") });
+        setting.addButton(btn => btn.setButtonText(t("merge.suggest")).setDisabled(this.resolving || this.pending)
+          .onClick(() => { void this.suggest(conflict, false); }));
+      }
+    }
+
     // Diff panel placed after Setting for correct DOM order
     if (canDiff) {
       diffPanel = itemEl.createDiv({ cls: "kiokuflow-sync-diff-panel kiokuflow-hidden" });
     }
+  }
+
+  private canMerge(c: ConflictInfo) {
+    return this.syncManager.mergeMode !== "off" && !c.isEditDelete && /\.(md|markdown)$/i.test(c.fileName);
+  }
+
+  private async suggest(conflict: ConflictInfo, auto: boolean) {
+    if (this.pending || this.resolving || this.controller.signal.aborted) return;
+    this.pending = true;
+    this.contentEl.createDiv({ text: t("driveSync.loading"), cls: "kiokuflow-conflict-resolving-status" });
+    let merge: MergePreview | null = null;
+    try {
+      merge = await this.syncManager.proposeMerge(conflict, this.controller.signal);
+    } catch (error) {
+      if (!auto && !this.controller.signal.aborted) new Notice(error instanceof MergeProviderError ? error.message : t("merge.failed"));
+    } finally {
+      this.pending = false;
+    }
+    if (this.controller.signal.aborted) return;
+    this.previews.set(conflict.fileId, merge);
+    if (auto && merge?.automatic) await this.runResolve([conflict.fileId], "local", merge);
+    else this.onOpen();
   }
 
   private async handleDiffToggle(
@@ -231,8 +290,8 @@ export class DriveSyncConflictModal extends Modal {
         conflict.fileName,
         localContent,
         remoteContent,
-        "Local",
-        "Drive",
+        t("merge.local"),
+        t("merge.remote"),
         { context: 3 },
       );
 
@@ -269,7 +328,7 @@ export class DriveSyncConflictModal extends Modal {
         prefix.setText(line[0]);
         div.appendText(line.slice(1));
       } else {
-        div.setText(line);
+        div.setText(line === "\\ No newline at end of file" ? t("merge.noNewline") : line);
       }
     }
   }
@@ -287,8 +346,8 @@ export class DriveSyncConflictModal extends Modal {
    * resolves the whole set in one batch, so metadata and vault scans happen
    * once instead of once per file.
    */
-  private async runResolve(fileIds: string[], choice: "local" | "remote"): Promise<void> {
-    if (this.resolving || fileIds.length === 0) return;
+  private async runResolve(fileIds: string[], choice: "local" | "remote", merge?: MergePreview): Promise<void> {
+    if (this.resolving || this.pending || fileIds.length === 0) return;
     this.resolving = true;
     this.progress = { done: 0, total: fileIds.length };
     this.onOpen();
@@ -301,10 +360,10 @@ export class DriveSyncConflictModal extends Modal {
         // diff panel the user has open.
         this.progress = { done, total };
         this.statusEl?.setText(this.progressText());
-      });
+      }, merge);
     } catch (err) {
       threw = true;
-      new Notice(t("driveSync.resolveFailed", { error: formatError(err) }));
+      new Notice(merge ? t("merge.failed") : t("driveSync.resolveFailed", { error: formatError(err) }));
     } finally {
       this.resolving = false;
       this.progress = null;
@@ -312,10 +371,11 @@ export class DriveSyncConflictModal extends Modal {
 
     // The manager is the source of truth for what is still unresolved.
     this.conflicts = [...this.syncManager.conflicts];
+    if (merge && result.resolved === 1) new Notice(t("merge.undo"));
 
     // A throw already reported the cause; don't stack a second notice on it.
     if (!threw && result.failed > 0) {
-      new Notice(t("driveSync.resolveFailedCount", { count: String(result.failed) }));
+      new Notice(merge ? this.syncManager.lastError || t("merge.failed") : t("driveSync.resolveFailedCount", { count: String(result.failed) }));
     }
     if (this.conflicts.length === 0) {
       this.close();
@@ -326,6 +386,7 @@ export class DriveSyncConflictModal extends Modal {
   }
 
   onClose(): void {
+    this.controller.abort();
     this.diffStates = {};
     this.statusEl = null;
     this.progress = null;

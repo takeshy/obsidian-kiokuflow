@@ -1,3 +1,4 @@
+import { MergeProviders } from "./mergeProviders";
 import { Plugin, TFile, Notice, normalizePath } from "obsidian";
 import {
   type KiokuflowSettings,
@@ -36,6 +37,7 @@ function cloneDefaultSettings(): KiokuflowSettings {
 }
 
 export class KiokuflowPlugin extends Plugin {
+  readonly mergeProviders = new MergeProviders();
   settings: KiokuflowSettings = cloneDefaultSettings();
   workspaceState: WorkspaceState = { ...DEFAULT_WORKSPACE_STATE };
   driveSyncManager: DriveSyncManager | null = null;
@@ -43,6 +45,7 @@ export class KiokuflowPlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadSettings();
+    this.mergeProviders.listen(this);
     await this.loadWorkspaceState();
 
     this.driveSyncManager = new DriveSyncManager(this.app, this);

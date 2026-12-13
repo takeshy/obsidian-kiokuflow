@@ -2,7 +2,8 @@
 // Manages push/pull sync between Obsidian Vault and Google Drive.
 // Adapted from kiokuflow's useSync.ts hook — restructured as a class.
 
-import { App, TFile, Notice, Platform, type EventRef } from "obsidian";
+import { suggestMerge, validatePreview, type MergePreview } from "../markdownMerge";
+import { App, MarkdownView, TFile, Notice, Platform, requestUrl, type EventRef } from "obsidian";
 import { t } from "src/i18n";
 import type { KiokuflowPlugin } from "src/plugin";
 import { type DriveSyncSettings, type DriveSessionTokens, WORKSPACE_FOLDER, LEGACY_WORKSPACE_FOLDER } from "src/types";
@@ -243,6 +244,8 @@ export interface ConflictBackupEntry {
   mtime: number;
 }
 
+class StaleMergeError extends Error {}
+
 export class DriveSyncManager {
   private app: App;
   private plugin: KiokuflowPlugin;
@@ -403,6 +406,27 @@ export class DriveSyncManager {
     }
     this.sessionTokens = await getValidSessionTokens(this.sessionTokens);
     return this.sessionTokens;
+  }
+
+  get mergeMode() { return this.plugin.settings.driveSync.mergeMode ?? "review"; }
+
+  async proposeMerge(conflict: ConflictInfo, signal: AbortSignal): Promise<MergePreview> {
+    const { fileId, fileName, remoteChecksum } = conflict;
+    const baseline = await readLocalSyncMeta(this.app);
+    const base = baseline.files[fileId];
+    if (this.mergeMode === "off" || conflict.isEditDelete || !base || baseline.pathToId[fileName] !== fileId ||
+        this.isExcludedPath(fileName) || !/\.(?:md|markdown)$/i.test(fileName)) throw new Error(t("merge.failed"));
+    const local = await this.readLocalWithChecksum(fileName);
+    if (!local || local.binary) throw new Error(t("merge.failed"));
+    const { accessToken } = await this.getTokens();
+    const remote = await drive.readFile(accessToken, fileId);
+    const provider = this.plugin.settings.driveSync.mergeProvider ?? "";
+    return suggestMerge(local.content, remote, base.md5Checksum, remoteChecksum, fileId, md5HashString,
+      async url => {
+        signal.throwIfAborted();
+        return (await requestUrl({ url, headers: { Authorization: "Bearer " + accessToken } })).text;
+      },
+      prompt => this.plugin.mergeProviders.generate(provider, prompt, signal));
   }
 
   /** Read a remote file's text content by Drive file ID. */
@@ -2379,8 +2403,10 @@ export class DriveSyncManager {
   async resolveConflicts(
     fileIds: string[],
     choice: "local" | "remote",
-    onProgress?: (done: number, total: number) => void
+    onProgress?: (done: number, total: number) => void,
+    merge?: MergePreview
   ): Promise<{ resolved: number; failed: number }> {
+    if (merge && (choice !== "local" || fileIds.length !== 1)) throw new Error(t("merge.failed"));
     if (fileIds.length === 0) return { resolved: 0, failed: 0 };
     if (this.syncLock) {
       console.warn("[DriveSync] resolveConflicts skipped: sync already in progress");
@@ -2465,15 +2491,16 @@ export class DriveSyncManager {
           ctx.accessToken = (await this.getTokens()).accessToken;
           await Promise.all(batch.map(async (item) => {
             try {
+              if (merge && item.conflict.isEditDelete) throw new Error(t("merge.failed"));
               if (item.conflict.isEditDelete) {
                 await this.resolveEditDeleteConflict(ctx, item.fileId, item.vaultPath, choice);
               } else {
-                await this.resolveNormalConflict(ctx, item.conflict, item.vaultPath, choice);
+                await this.resolveNormalConflict(ctx, item.conflict, item.vaultPath, choice, merge);
               }
               resolvedIds.add(item.fileId);
             } catch (err) {
               failed++;
-              this.lastError = formatError(err);
+              this.lastError = merge && !(err instanceof StaleMergeError) ? t("merge.failed") : formatError(err);
               console.warn("[DriveSync] Conflict resolution failed:", item.vaultPath, err);
             }
           }));
@@ -2643,17 +2670,71 @@ export class DriveSyncManager {
     }).catch(err => console.debug("[DriveSync] background history save failed:", err));
   }
 
+  /** An editor transaction participates in Obsidian's native undo stack.
+   * Vault.process and external file writes can instead reset that stack. */
+  private async prepareMergeEditor(note: TFile, merge: MergePreview) {
+    const workspace = this.app.workspace;
+    const path = note.path;
+    const existing = workspace.getLeavesOfType("markdown")
+      .filter(leaf => leaf.view instanceof MarkdownView && leaf.view.file?.path === path);
+    const leaf = existing.find(l => l.view instanceof MarkdownView && l.view.getMode() === "source")
+      ?? existing[0] ?? workspace.getLeaf("tab");
+    if (!(leaf.view instanceof MarkdownView) || leaf.view.getMode() !== "source") {
+      await leaf.setViewState({ type: "markdown", active: true, state: { file: path, mode: "source" } });
+    }
+    const view = leaf.view;
+    if (!(view instanceof MarkdownView)) throw new Error(t("merge.failed"));
+    workspace.setActiveLeaf(leaf, { focus: true });
+    const normalize = (text: string) => text.replace(/\r\n?/g, "\n");
+    const check = () => {
+      if (leaf.view !== view || view.file?.path !== path || view.getMode() !== "source" ||
+          normalize(view.editor.getValue()) !== normalize(merge.local)) throw new StaleMergeError(t("merge.stale"));
+    };
+    check();
+    return async () => {
+      // Recheck the disk and live buffer after the Drive request, including unsaved edits.
+      const current = await this.app.vault.read(note);
+      if (current !== merge.local) throw new Error(t("merge.failed"));
+      check();
+      const editor = view.editor;
+      const line = editor.lastLine();
+      editor.transaction({ changes: [{
+        from: { line: 0, ch: 0 }, to: { line, ch: editor.getLine(line).length }, text: merge.content,
+      }] }, "kiokuflow-merge");
+      await view.save();
+      if (normalize(await this.app.vault.read(note)) !== normalize(merge.content)) throw new Error(t("merge.failed"));
+    };
+  }
+
   private async resolveNormalConflict(
     ctx: ConflictResolveContext,
     conflict: ConflictInfo,
     vaultPath: string,
-    choice: "local" | "remote"
+    choice: "local" | "remote",
+    merge?: MergePreview
   ): Promise<void> {
     const { fileId } = conflict;
     // One read serves the identical-content check, the upload and the backup.
     const local = await this.readLocalWithChecksum(vaultPath);
     const fileMeta = ctx.remoteMeta.files[fileId];
     const remoteChecksum = fileMeta?.md5Checksum ?? "";
+
+    if (merge) {
+      const note = this.app.vault.getAbstractFileByPath(vaultPath);
+      if (!local || local.binary || !(note instanceof TFile) || fileMeta?.name !== vaultPath ||
+          !remoteChecksum || conflict.remoteChecksum !== remoteChecksum) throw new Error(t("merge.failed"));
+      const remote = await drive.readFile(ctx.accessToken, fileId);
+      validatePreview(merge, local.content, remote, () => new StaleMergeError(t("merge.stale")));
+      if (md5HashString(remote) !== remoteChecksum) throw new Error(t("merge.failed"));
+      const applyInEditor = await this.prepareMergeEditor(note, merge);
+      const uploaded = await drive.updateFile(ctx.accessToken, fileId, merge.content, getMimeType(vaultPath));
+      upsertFileInMeta(ctx.remoteMeta, uploaded, vaultPath);
+      ctx.remoteDirty = true;
+      ctx.remoteUpsertIds.add(fileId);
+      await applyInEditor();
+      ctx.touchedPaths.add(vaultPath);
+      return;
+    }
 
     // False conflict from stale metadata: the file on disk already matches the
     // remote content, so either choice is a no-op. Adopt the remote entry

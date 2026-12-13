@@ -5,7 +5,7 @@
 // round trips and N full vault walks.
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import type { App } from "obsidian";
+import { MarkdownView, type App } from "obsidian";
 
 vi.mock("../src/core/googleDrive", async () => {
   const { createFakeDrive } = await import("./helpers/fakeDrive");
@@ -43,6 +43,7 @@ interface Fixture {
   manager: DriveSyncManager;
   vault: FakeVault;
   state: FakeDriveState;
+  app: ReturnType<typeof createFakeApp>;
 }
 
 interface ConflictSpec {
@@ -114,7 +115,8 @@ function setup(files: ConflictSpec[], historyEnabled = false): Fixture {
     settings: { editHistory: { enabled: historyEnabled, diff: { contextLines: 3 } }, driveSync: { enabled: true, excludePatterns: [], encryptedAuth: {} } },
     saveSettings: vi.fn(async () => undefined),
   };
-  const manager = new DriveSyncManager(createFakeApp(vault) as unknown as App, plugin as never);
+  const app = createFakeApp(vault);
+  const manager = new DriveSyncManager(app as unknown as App, plugin as never);
   manager.conflicts = conflicts;
   manager.syncStatus = "conflict";
 
@@ -129,7 +131,7 @@ function setup(files: ConflictSpec[], historyEnabled = false): Fixture {
 
   vault.resetCounters();
   fake.__state.reset();
-  return { manager, vault, state: fake.__state };
+  return { manager, vault, state: fake.__state, app };
 }
 
 const backups = (vault: FakeVault) => vault.pathsUnder(getConflictBackupFolder());
@@ -230,6 +232,51 @@ describe("resolveConflicts — keep remote", () => {
     expect(manager.conflicts).toEqual([]);
     expect(manager.pull).toHaveBeenCalledTimes(1);
   });
+});
+
+function mergeFixture(open: boolean, initial = "local 0") {
+  const fixture = setup(manyFiles(1));
+  const { app, manager, vault } = fixture;
+  const { fileId, fileName } = manager.conflicts[0];
+  const undo: string[] = [];
+  let text = initial;
+  const transaction = vi.fn(({ changes }: { changes: { text: string }[] }) => {
+    undo.push(text);
+    text = changes[0].text;
+  });
+  const view = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
+    file: vault.getAbstractFileByPath(fileName), getMode: () => "source",
+    editor: { getValue: () => text, lastLine: () => 0, getLine: () => text, transaction },
+    save: async () => vault.setFile(fileName, text),
+  });
+  const leaf = { view: open ? view : null, setViewState: vi.fn(async () => { leaf.view = view; }) };
+  Object.assign(app, { workspace: {
+    getLeavesOfType: () => open ? [leaf] : [], getLeaf: () => leaf, setActiveLeaf: vi.fn(),
+  } });
+  const merge = { local: "local 0", remote: "remote 0", content: "merged", automatic: false };
+  return { ...fixture, fileName, fileId, leaf, transaction, undo,
+    resolve: () => manager.resolveConflicts([fileId], "local", undefined, merge) };
+}
+
+it.each([true, false])("merges through one undoable editor change without backup files (open: %s)", async open => {
+  const f = mergeFixture(open);
+  expect(await f.resolve()).toEqual({ resolved: 1, failed: 0 });
+  expect(f.leaf.setViewState).toHaveBeenCalledTimes(open ? 0 : 1);
+  expect(f.transaction).toHaveBeenCalledTimes(1);
+  expect(f.transaction).toHaveBeenCalledWith({ changes: [{
+    from: { line: 0, ch: 0 }, to: { line: 0, ch: 7 }, text: "merged",
+  }] }, "kiokuflow-merge");
+  expect(f.undo).toEqual(["local 0"]);
+  expect(f.state.contents.get(f.fileId)).toBe("merged");
+  expect(f.vault.getFile(f.fileName)).toBe("merged");
+  expect(backups(f.vault)).toEqual([]);
+});
+
+it("does not upload over unsaved edits in an open tab", async () => {
+  const f = mergeFixture(true, "unsaved edit");
+  expect(await f.resolve()).toEqual({ resolved: 0, failed: 1 });
+  expect(f.state.contents.get(f.fileId)).toBe("remote 0");
+  expect(f.transaction).not.toHaveBeenCalled();
 });
 
 describe("resolveConflicts — keep local", () => {

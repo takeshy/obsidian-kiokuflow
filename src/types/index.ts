@@ -6,6 +6,8 @@ export interface DriveSyncSettings {
   enabled: boolean;
   encryptedAuth: DriveEncryptedAuth | null;
   passwordSecretId: string;
+  mergeMode?: "off" | "review" | "auto";
+  mergeProvider?: string;
   excludePatterns: string[];
   autoSync: boolean;
   syncIntervalMinutes: number;
@@ -31,6 +33,8 @@ export const DEFAULT_DRIVE_SYNC_SETTINGS: DriveSyncSettings = {
   enabled: false,
   encryptedAuth: null,
   passwordSecretId: "",
+  mergeMode: "review",
+  mergeProvider: "",
   excludePatterns: ["node_modules/", ".*"],
   autoSync: false,
   syncIntervalMinutes: 5,
