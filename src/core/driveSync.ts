@@ -58,11 +58,20 @@ import { formatError } from "src/utils/error";
 import { getLocalMetaPath } from "./driveSyncMeta";
 import {
   saveEditToDrive,
+  indexHistory,
   ensureEditHistoryFolderId,
   loadEditHistoryFromDrive,
   clearEditHistoryFromDrive,
   type DriveEditHistoryEntry,
 } from "./driveEditHistory";
+import { reverseApplyDiff } from "./diffUtils";
+
+interface HistoryUpload {
+  path: string;
+  oldContent: string | null;
+  newContent: string | null;
+  backupPath?: string;
+}
 
 export type DriveSyncStatus = "idle" | "pushing" | "pulling" | "conflict" | "error";
 
@@ -214,8 +223,7 @@ interface ConflictResolveContext {
   rootFolderId: string;
   localMeta: LocalDriveSyncMeta;
   remoteMeta: SyncMeta;
-  /** Threaded into writeRemoteSyncMeta so the name lookup happens at most once. */
-  metaFileId: string | null;
+  history: HistoryUpload[];
   /** Set only where remoteMeta is actually mutated; "keep remote" never is. */
   remoteDirty: boolean;
   /** IDs whose current in-memory entries must be merged into fresh remote meta. */
@@ -239,6 +247,7 @@ export class DriveSyncManager {
   private app: App;
   private plugin: KiokuflowPlugin;
   private syncLock = false;
+  private historyQueue: Promise<void> = Promise.resolve();
   private refreshCountsPromise: Promise<void> | null = null;
   private autoSyncInterval: number | null = null;
   private vaultEventRefs: EventRef[] = [];
@@ -1443,7 +1452,7 @@ export class DriveSyncManager {
       const allPathsToUpload = [...modifiedPaths, ...newPaths];
 
       // Track old/new content for Drive edit history
-      const uploadResults: Array<{ path: string; oldContent: string | null; newContent: string | null }> = [];
+      const uploadResults: HistoryUpload[] = [];
 
       // Process in batches of CONCURRENCY
       for (let i = 0; i < allPathsToUpload.length; i += CONCURRENCY) {
@@ -1512,31 +1521,7 @@ export class DriveSyncManager {
       await writeLocalSyncMeta(this.app, updatedLocalMeta);
 
       // 12. Save remote edit history in background (best-effort, does not block UI)
-      const historyEntries = uploadResults.filter(
-        (r) => r.oldContent != null && r.newContent != null && r.oldContent !== r.newContent
-      );
-      if (historyEntries.length > 0) {
-        const editHistorySettings = this.plugin.settings.editHistory;
-        void (async () => {
-          try {
-            const historyFolderId = await ensureEditHistoryFolderId(accessToken, rootFolderId);
-            for (let i = 0; i < historyEntries.length; i += CONCURRENCY) {
-              const batch = historyEntries.slice(i, i + CONCURRENCY);
-              await Promise.all(batch.map(async (r) => {
-                await saveEditToDrive(accessToken, historyFolderId, editHistorySettings, {
-                  path: r.path,
-                  oldContent: r.oldContent!,
-                  newContent: r.newContent!,
-                  source: "manual",
-                });
-              }));
-            }
-          } catch (err) {
-            // best-effort: don't block sync for background history save
-            console.debug("[DriveSync] background history save failed:", err);
-          }
-        })();
-      }
+      this.queueHistory(accessToken, rootFolderId, uploadResults);
 
       // 13. RAG sync in background (best-effort, does not block UI)
       void (async () => {
@@ -2422,7 +2407,7 @@ export class DriveSyncManager {
         rootFolderId,
         localMeta,
         remoteMeta,
-        metaFileId: null,
+        history: [],
         remoteDirty: false,
         remoteUpsertIds: new Set(),
         remoteDeleteIds: new Set(),
@@ -2454,7 +2439,7 @@ export class DriveSyncManager {
         if (!ctx.remoteDirty) return;
         if (!force && Date.now() - lastCheckpointAt < PUSH_CHECKPOINT_INTERVAL_MS) return;
         ctx.accessToken = (await this.getTokens()).accessToken;
-        const latest = await readRemoteSyncMeta(ctx.accessToken, ctx.rootFolderId);
+        const { meta: latest, fileId: metaFileId } = await syncMetaStore.readWithFile(ctx.accessToken, ctx.rootFolderId);
         if (!latest) throw new Error("Remote meta not found while saving conflict resolutions");
         // Merge only this batch's mutations into the latest document so files
         // added or changed by another device during a long resolution survive.
@@ -2465,8 +2450,8 @@ export class DriveSyncManager {
         }
         latest.lastUpdatedAt = new Date().toISOString();
         ctx.remoteMeta = latest;
-        ctx.metaFileId = await writeRemoteSyncMeta(
-          ctx.accessToken, ctx.rootFolderId, ctx.remoteMeta, ctx.metaFileId
+        await writeRemoteSyncMeta(
+          ctx.accessToken, ctx.rootFolderId, ctx.remoteMeta, metaFileId
         );
         ctx.remoteDirty = false;
         ctx.remoteUpsertIds.clear();
@@ -2483,7 +2468,7 @@ export class DriveSyncManager {
               if (item.conflict.isEditDelete) {
                 await this.resolveEditDeleteConflict(ctx, item.fileId, item.vaultPath, choice);
               } else {
-                await this.resolveNormalConflict(ctx, item.fileId, item.vaultPath, choice);
+                await this.resolveNormalConflict(ctx, item.conflict, item.vaultPath, choice);
               }
               resolvedIds.add(item.fileId);
             } catch (err) {
@@ -2502,6 +2487,7 @@ export class DriveSyncManager {
         const persisted = await this.flushConflictMeta(ctx, checkpointRemoteMeta);
         if (persisted) {
           this.conflicts = this.conflicts.filter(c => !resolvedIds.has(c.fileId));
+          this.queueHistory(ctx.accessToken, ctx.rootFolderId, ctx.history);
         } else {
           failed += resolvedIds.size;
           resolvedIds.clear();
@@ -2568,6 +2554,12 @@ export class DriveSyncManager {
         vaultStats,
         untouchedIds
       );
+      // The user may have edited the file after we read its bytes. Do not
+      // pair the new on-disk size with the checksum of an earlier upload.
+      for (const path of ctx.touchedPaths) {
+        const entry = updatedLocalMeta.files[updatedLocalMeta.pathToId[path]];
+        if (entry) delete entry.localSize;
+      }
       await writeLocalSyncMeta(this.app, updatedLocalMeta);
     } catch (err) {
       succeeded = false;
@@ -2623,12 +2615,41 @@ export class DriveSyncManager {
     return { binary: false, content, checksum: md5HashString(content) };
   }
 
+  // Serialize with ordinary Push so successive edits cannot race a read/append/write.
+  private queueHistory(token: string, root: string, uploads: HistoryUpload[]): void {
+    const settings = this.plugin.settings.editHistory;
+    if (!settings?.enabled) return;
+    const entries = uploads.filter(r => r.oldContent != null && r.newContent != null && r.oldContent !== r.newContent);
+    if (!entries.length) return;
+    this.historyQueue = this.historyQueue.then(async () => {
+      const folder = await ensureEditHistoryFolderId(token, root);
+      const index = await indexHistory(token, folder, entries.map(r => r.path));
+      for (let i = 0; i < entries.length; i += CONCURRENCY) {
+        await Promise.all(entries.slice(i, i + CONCURRENCY).map(async ({ path, oldContent, newContent, backupPath }) => {
+          if (oldContent == null || newContent == null) return;
+          try {
+            const saved = await saveEditToDrive(token, folder, settings, {
+              path, oldContent, newContent, source: "manual",
+            }, index);
+            if (!backupPath || !saved) return;
+            if (reverseApplyDiff(newContent, saved.diff, { strict: true }) !== oldContent) return;
+            const adapter = this.app.vault.adapter;
+            if (await adapter.read(backupPath) === oldContent) await adapter.remove(backupPath);
+          } catch (err) {
+            console.debug("[DriveSync] keeping backup after history error:", path, err);
+          }
+        }));
+      }
+    }).catch(err => console.debug("[DriveSync] background history save failed:", err));
+  }
+
   private async resolveNormalConflict(
     ctx: ConflictResolveContext,
-    fileId: string,
+    conflict: ConflictInfo,
     vaultPath: string,
     choice: "local" | "remote"
   ): Promise<void> {
+    const { fileId } = conflict;
     // One read serves the identical-content check, the upload and the backup.
     const local = await this.readLocalWithChecksum(vaultPath);
     const fileMeta = ctx.remoteMeta.files[fileId];
@@ -2650,27 +2671,30 @@ export class DriveSyncManager {
     }
 
     if (choice === "local") {
-      // Local wins: upload local content to Drive, backup remote
-      if (local) {
-        // Backup remote content (binary or text)
-        if (local.binary) {
-          const remoteContent = await drive.readFileRaw(ctx.accessToken, fileId);
-          await saveConflictBackup(this.app, vaultPath, remoteContent);
-        } else {
-          const remoteContent = await drive.readFile(ctx.accessToken, fileId);
-          await saveConflictBackup(this.app, vaultPath, remoteContent);
-        }
+      if (!local) throw new Error(`Missing local file: ${vaultPath}`);
+      const remoteContent = local.binary
+        ? await drive.readFileRaw(ctx.accessToken, fileId)
+        : await drive.readFile(ctx.accessToken, fileId);
+      // Drive may have changed since the conflict dialog opened, even if
+      // the registry still shows the original checksum.
+      const checksum = typeof remoteContent === "string"
+        ? md5HashString(remoteContent) : md5Hash(new Uint8Array(remoteContent));
+      if ((conflict.remoteChecksum && checksum !== conflict.remoteChecksum)
+        || (remoteChecksum && checksum !== remoteChecksum)) {
+        throw new Error(`Drive file changed: ${vaultPath}`);
+      }
+      const backupPath = await saveConflictBackup(this.app, vaultPath, remoteContent);
+      const mimeType = getMimeType(vaultPath);
+      const driveFile = local.binary
+        ? await drive.updateFileBinary(ctx.accessToken, fileId, local.content, mimeType)
+        : await drive.updateFile(ctx.accessToken, fileId, local.content, mimeType);
 
-        // Upload local content
-        const mimeType = getMimeType(vaultPath);
-        const driveFile = local.binary
-          ? await drive.updateFileBinary(ctx.accessToken, fileId, local.content, mimeType)
-          : await drive.updateFile(ctx.accessToken, fileId, local.content, mimeType);
-
-        upsertFileInMeta(ctx.remoteMeta, driveFile, vaultPath);
-        ctx.remoteDirty = true;
-        ctx.remoteUpsertIds.add(fileId);
-        ctx.touchedPaths.add(vaultPath);
+      upsertFileInMeta(ctx.remoteMeta, driveFile, vaultPath);
+      ctx.remoteDirty = true;
+      ctx.remoteUpsertIds.add(fileId);
+      ctx.touchedPaths.add(vaultPath);
+      if (!local.binary && typeof remoteContent === "string" && fileMeta?.name === vaultPath) {
+        ctx.history.push({ path: vaultPath, oldContent: remoteContent, newContent: local.content, backupPath });
       }
     } else {
       // Remote wins: download remote content, backup local

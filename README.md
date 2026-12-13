@@ -26,7 +26,7 @@ These features are only available through kiokuflow's web interface:
 - **Bidirectional sync with diff preview** - Push and pull files with a detailed file list and unified diff view before committing changes
 - **Conflict resolution with diff** - Color-coded unified diff to help decide which version to keep
 - **Drive edit history** - Track changes from both Obsidian and kiokuflow, with per-file history entries showing origin (local/remote)
-- **Conflict backup management** - Browse, preview, and restore conflict backups stored on Drive
+- **Conflict backup management** - Browse, preview, and restore conflict backups stored in the local vault
 
 ## Sync Overview
 
@@ -131,7 +131,8 @@ When the same file is modified both locally and remotely:
 
 - A modal shows all conflicting files
 - For each file, choose **Keep local** or **Keep remote**
-- The losing version is backed up to `sync_conflicts/` on Drive
+- **Keep local** saves the Drive copy in the vault before uploading. For text at the same path, the plugin saves Push history in the background. It removes the unchanged backup only after a successful, reversible history write. Binary backups remain, as do backups when history is disabled or fails.
+- **Keep remote** keeps the discarded local copy in the vault without uploading it.
 - **Edit-delete conflicts** (locally edited, remotely deleted) offer **Restore (push to drive)** or **Accept delete**
 - Bulk actions: **Keep all local** / **Keep all remote**
 
@@ -152,7 +153,7 @@ Files deleted during sync are moved to the `trash/` folder on Drive instead of b
 
 ### Conflict Backups
 
-When conflicts are resolved, the losing version is saved in `sync_conflicts/` on Drive. You can:
+Backups are stored in `KiokuFlow/conflict-backups/` in the vault and excluded from sync.
 
 - **Restore** - Restore a backup to the local vault as a timestamped file, keeping the current file untouched
 - **Delete** - Permanently remove backups

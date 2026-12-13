@@ -49,46 +49,50 @@ export async function ensureEditHistoryFolderId(
   return drive.ensureSubFolder(accessToken, historyFolderId, EDIT_HISTORY_FOLDER);
 }
 
-/**
- * Find a history file by name in the edit-history folder.
- */
-async function findFileByName(
-  accessToken: string,
-  folderId: string,
-  fileName: string
-): Promise<string | null> {
-  const found = await drive.findFileByExactName(accessToken, fileName, folderId);
-  return found?.id ?? null;
+// Resolve Drive names once per batch and reject duplicate writes.
+type HistoryIndex = Map<string, string | null>;
+
+export async function indexHistory(token: string, folder: string, paths: string[]): Promise<HistoryIndex> {
+  const index: HistoryIndex = new Map();
+  for (const { name, id } of await drive.listFiles(token, folder)) {
+    index.set(name, index.has(name) ? null : id);
+  }
+  const seen = new Set<string>();
+  for (const path of paths) {
+    const name = pathToHistoryFileName(path);
+    if (seen.has(name)) index.set(name, null);
+    seen.add(name);
+  }
+  return index;
 }
 
-/**
- * Load existing history file from Drive.
- */
+async function findHistoryId(token: string, folder: string, name: string, index?: HistoryIndex) {
+  if (index) {
+    const id = index.get(name);
+    if (id === null) throw new Error("Ambiguous history path");
+    return id;
+  }
+  const matches = await drive.findFilesByExactName(token, name, folder);
+  if (matches.length > 1) throw new Error("Duplicate history files");
+  return matches[0]?.id;
+}
+
+async function readHistory(token: string, id: string, path: string): Promise<DriveEditHistoryFile> {
+  const history = JSON.parse(await drive.readFile(token, id)) as DriveEditHistoryFile;
+  if (history.version !== 1 || history.path !== path || !Array.isArray(history.entries)) {
+    throw new Error("Invalid or mismatched history file");
+  }
+  return history;
+}
+
 async function loadHistoryFile(
-  accessToken: string,
-  historyFolderId: string,
-  filePath: string
+  token: string, folder: string, path: string, index?: HistoryIndex
 ): Promise<{ history: DriveEditHistoryFile; fileId: string | null }> {
-  const fileName = pathToHistoryFileName(filePath);
-  const fileId = await findFileByName(accessToken, historyFolderId, fileName);
+  const name = pathToHistoryFileName(path);
+  const fileId = await findHistoryId(token, folder, name, index);
+  if (fileId) return { history: await readHistory(token, fileId, path), fileId };
 
-  if (!fileId) {
-    return {
-      history: { version: 1, path: filePath, entries: [] },
-      fileId: null,
-    };
-  }
-
-  try {
-    const content = await drive.readFile(accessToken, fileId);
-    return { history: JSON.parse(content) as DriveEditHistoryFile, fileId };
-  } catch (err) {
-    console.debug("[DriveEditHistory] loadHistoryFile: failed to parse history for:", filePath, err);
-    return {
-      history: { version: 1, path: filePath, entries: [] },
-      fileId,
-    };
-  }
+  return { history: { version: 1, path, entries: [] }, fileId: null };
 }
 
 /**
@@ -137,8 +141,8 @@ function createDiffStr(
     lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
     for (const line of hunk.lines) {
       lines.push(line);
-      if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-      else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
+      if (line.startsWith("+")) additions++;
+      else if (line.startsWith("-")) deletions++;
     }
   }
 
@@ -165,10 +169,10 @@ export async function clearEditHistoryFromDrive(
   historyFolderId: string,
   filePath: string
 ): Promise<void> {
-  const fileName = pathToHistoryFileName(filePath);
-  const fileId = await findFileByName(accessToken, historyFolderId, fileName);
-  if (fileId) {
-    await drive.deleteFile(accessToken, fileId);
+  const id = await findHistoryId(accessToken, historyFolderId, pathToHistoryFileName(filePath));
+  if (id) {
+    await readHistory(accessToken, id, filePath);
+    await drive.deleteFile(accessToken, id);
   }
 }
 
@@ -189,7 +193,8 @@ export async function saveEditToDrive(
     source: "workflow" | "propose_edit" | "manual" | "auto";
     workflowName?: string;
     model?: string;
-  }
+  },
+  index?: HistoryIndex
 ): Promise<DriveEditHistoryEntry | null> {
   if (!settings.enabled) return null;
   const { diff, stats } = createDiffStr(params.oldContent, params.newContent, settings.diff.contextLines);
@@ -209,7 +214,8 @@ export async function saveEditToDrive(
   const { history, fileId: historyFileId } = await loadHistoryFile(
     accessToken,
     historyFolderId,
-    params.path
+    params.path,
+    index
   );
 
   history.entries.push(entry);

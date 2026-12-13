@@ -58,7 +58,7 @@ interface ConflictSpec {
  * `local` content and remotely with `remote` content, and the local metadata
  * records a checksum that matches neither, exactly as a real conflict does.
  */
-function setup(files: ConflictSpec[]): Fixture {
+function setup(files: ConflictSpec[], historyEnabled = false): Fixture {
   fake.__state.files.clear();
   fake.__state.contents.clear();
   fake.__state.failFileIds.clear();
@@ -111,7 +111,7 @@ function setup(files: ConflictSpec[]): Fixture {
   fake.__state.contents.set(META_FILE_ID, JSON.stringify(remoteMeta));
 
   const plugin = {
-    settings: { driveSync: { enabled: true, excludePatterns: [], encryptedAuth: {} } },
+    settings: { editHistory: { enabled: historyEnabled, diff: { contextLines: 3 } }, driveSync: { enabled: true, excludePatterns: [], encryptedAuth: {} } },
     saveSettings: vi.fn(async () => undefined),
   };
   const manager = new DriveSyncManager(createFakeApp(vault) as unknown as App, plugin as never);
@@ -532,5 +532,78 @@ describe("resolveConflicts — cost scales with batch size, not per file", () =>
 
     // One metadata lookup per batch, whether it is 2 files or 20.
     expect(counts).toEqual([1, 1]);
+  });
+});
+
+describe("resolveConflicts — background Drive history", () => {
+  const history = (manager: DriveSyncManager) => (manager as unknown as { historyQueue: Promise<void> }).historyQueue;
+  const resolve = (manager: DriveSyncManager) => manager.resolveConflicts(manager.conflicts.map(c => c.fileId), "local");
+
+  it("finishes before history, then removes only unchanged backups after writing web-compatible diffs", async () => {
+    const { manager, vault, state } = setup(manyFiles(2), true);
+    let resume!: () => void;
+    const gate = new Promise<void>(done => { resume = done; });
+    const spy = vi.spyOn(driveModule, "ensureSubFolder").mockImplementationOnce(async () => {
+      await gate;
+      return "history";
+    });
+    try {
+      expect(await resolve(manager)).toEqual({ resolved: 2, failed: 0 });
+      expect(backups(vault)).toHaveLength(2);
+      vault.setFile(backups(vault)[0], "edited backup");
+    } finally {
+      resume();
+      await history(manager);
+      spy.mockRestore();
+    }
+    expect(backups(vault).map(p => vault.getFile(p))).toEqual(["edited backup"]);
+    const file = [...state.files.values()].find(f => f.name === "notes%2Ff0.md.history.json")!;
+    const saved = JSON.parse(state.contents.get(file.id) as string);
+    expect(saved.path).toBe("notes/f0.md");
+    expect(saved.entries[0].diff).toContain("-remote 0");
+    expect(saved.entries[0].diff).toContain("+local 0");
+    expect(state.countCalls("listFiles")).toBe(1);
+  });
+
+  it("isolates failed and corrupt histories and preserves binary backups", async () => {
+    const { manager, vault, state } = setup([...manyFiles(3), { path: "a.png", local: "L", remote: "R" }], true);
+    const broken = fake.__put("notes%2Ff0.md.history.json", "bad json");
+    const failed = fake.__put("notes%2Ff1.md.history.json", JSON.stringify({ version: 1, path: "notes/f1.md", entries: [] }));
+    state.failUpdateFileIds.add(failed.id);
+    expect(await resolve(manager)).toEqual({ resolved: 4, failed: 0 });
+    await history(manager);
+    expect(state.contents.get(broken.id)).toBe("bad json");
+    expect(backups(vault)).toHaveLength(3);
+    expect(backups(vault).some(p => p.endsWith(".png"))).toBe(true);
+    expect([...state.files.values()].some(f => f.name === "a.png.history.json")).toBe(false);
+  });
+
+  it("leaves a newer Drive edit untouched if the registry is stale", async () => {
+    const { manager, state } = setup(manyFiles(1), true);
+    const id = manager.conflicts[0].fileId;
+    state.contents.set(id, "edited on another device");
+    expect(await resolve(manager)).toEqual({ resolved: 0, failed: 1 });
+    expect(state.contents.get(id)).toBe("edited on another device");
+    expect(state.countCalls("updateFile")).toBe(0);
+  });
+
+  it("keeps slashes, hyphens and literal percent escapes distinct", async () => {
+    const { manager, vault, state } = setup(["a/b.md", "a-b.md", "a%2Fb.md"].map(path => ({
+      path, local: "L", remote: "R",
+    })), true);
+    await resolve(manager);
+    await history(manager);
+    expect(backups(vault)).toHaveLength(0);
+    const names = [...state.files.values()].map(f => f.name).filter(n => n.endsWith(".history.json"));
+    expect(names.sort()).toEqual(["a%252Fb.md.history.json", "a%2Fb.md.history.json", "a-b.md.history.json"]);
+  });
+
+  it("does not upload the discarded local version when keeping remote", async () => {
+    const { manager, vault, state } = setup(manyFiles(1), true);
+    await manager.resolveConflicts([manager.conflicts[0].fileId], "remote");
+    await history(manager);
+    expect(backups(vault).map(p => vault.getFile(p))).toEqual(["local 0"]);
+    expect(state.countCalls("ensureSubFolder")).toBe(0);
+    expect(state.countCalls("updateFile")).toBe(0);
   });
 });

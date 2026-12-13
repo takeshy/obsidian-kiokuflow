@@ -197,7 +197,7 @@ export async function saveConflictBackup(
   app: App,
   fileName: string,
   content: string | ArrayBuffer
-): Promise<void> {
+): Promise<string> {
   const folder = getConflictBackupFolder();
   // Conflict resolution backs up files concurrently, so two callers can race on
   // the same missing folder; mkdir failures are ignored and caught by the write.
@@ -227,6 +227,7 @@ export async function saveConflictBackup(
   } else {
     await app.vault.adapter.write(backupPath, content);
   }
+  return backupPath;
 }
 
 /** Shared backup name format (see kiokuflow-sync-core/conflict). */
