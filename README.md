@@ -6,14 +6,6 @@ Sync vault files with your kiokuflow workspace on Google Drive. Preview changes 
 
 Sync requires a Google account connected to kiokuflow. The external sync token is free on every kiokuflow plan. The plugin transfers files and sync metadata directly between your vault and Google Drive. It contacts your kiokuflow server to renew Google access. [kiokuflow](https://kiokuflow.net)
 
-## AI merge for Markdown and Timeline
-
-Enable a Dashboard Hub v1 text rewrite provider such as LLM Hub or Gemini Helper. Dashboard Hub itself is optional. If several providers are active, choose one in Drive sync settings. The default is **Review first**.
-
-Select **Suggest merge** in the conflict dialog. The plugin retrieves a Drive revision matching the last synced checksum, merges independent edits locally, and sends only overlapping passages to the provider's default text model. Review the differences against both versions, edit the draft if needed, then select **Apply merge**. The plugin opens the note in edit mode and applies the merge as one edit. Use Ctrl+Z (Cmd+Z on Mac) in that tab before closing it, then push to reflect the undo on Drive. No additional merge backup files are created.
-
-**Automatic** starts when the conflict dialog opens. It applies AI output only when independent insertions reproduce it exactly. Encrypted files and missing revisions require manual resolution. AI usage charges may apply. Select **Off** to disable AI merging.
-
 ## What is kiokuflow?
 
 [kiokuflow](https://kiokuflow.net) is a web application that turns Google Gemini into a personal AI assistant integrated with your Google Drive.
@@ -43,12 +35,6 @@ These features are only available through kiokuflow's web interface:
 - **Conflict resolution** - Detects and resolves conflicts when both sides edit the same file
 - **Selective sync** - Exclude files/folders with pattern matching
 - **Binary support** - Syncs images, PDFs, and other binary files
-
-## Upgrading from GemiHub
-
-The repository/package name is now `obsidian-kiokuflow`, and the Obsidian plugin ID is `kiokuflow` (previously `gemihub`). Disable the old plugin before enabling the new one. Keep the old plugin installed for the first launch: if the new plugin has no saved settings, it imports the old plugin's settings, including encrypted auth and the selected Secret Storage entry. After checking the imported settings, you can uninstall the old plugin.
-
-Local sync tracking, RAG state and conflict backups are stored in `KiokuFlow/`. On startup, the plugin automatically moves the existing `GemiHub/` folder and its contents to `KiokuFlow/`, keeping the `gemini-workspace.json` filename. If both folders exist, their contents are merged, and files from `GemiHub/` overwrite same-name files in `KiokuFlow/`. Both folders are excluded from sync. The shared RAG key and `kiokuflow-sync-core` dependency also retain their existing names for compatibility. Drive sync uses the folder ID from the exported token, so renaming the app or Drive folder does not switch workspaces.
 
 ## Prerequisites
 
@@ -218,6 +204,24 @@ The following are always excluded from sync:
 - `*.tmp` - Glob pattern (matches any `.tmp` file)
 - `*.log` - Glob pattern (matches any `.log` file)
 - `drafts/` - Exclude the `drafts` folder
+
+## AI merge for Markdown and Timeline (optional)
+
+When you edit the same note locally and on Google Drive, you can preview a version that keeps both changes.
+
+1. Select **Suggest merge** for the note in the conflict dialog.
+2. Compare the draft with each original and edit it directly if needed.
+3. Select **Apply merge** to update both the vault and Drive.
+
+![Merge preview showing the meeting time added locally and the request to prepare slides added on Drive](docs/images/merge-en.png)
+
+*This Obsidian plugin example uses sample data and a simulated AI response. The draft keeps both “10 AM” from the local note and “Please prepare the slides” from Drive.*
+
+**An LLM plugin is optional.** Sync and manual conflict resolution work without one. When a Drive revision matches the last synced checksum, the plugin can combine changes to separate lines or Timeline posts locally. For overlapping edits, enable a Dashboard Hub v1 text rewrite provider such as [LLM Hub](https://github.com/takeshy/obsidian-llm-hub) or [Gemini Helper](https://github.com/takeshy/obsidian-gemini-helper). Dashboard Hub itself is optional. If several providers are active, choose one in Drive sync settings. Only overlapping passages go to the provider’s default text model. AI usage charges may apply.
+
+**AI merge for Markdown** defaults to **Review first**. **Automatic** starts when the dialog opens and applies an AI draft only if combining independent insertions reproduces it exactly. **Off** hides the suggestion button. Choose a version manually for encrypted files, missing base revisions, or overlapping edits when AI is unavailable.
+
+**To undo a merge**, press Ctrl+Z (Cmd+Z on Mac) in the editor tab opened by the plugin before closing it. This undoes the merge as a single edit. Push to update Drive. The plugin creates no separate merge backup files.
 
 ## Troubleshooting
 
