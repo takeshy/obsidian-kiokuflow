@@ -15,6 +15,7 @@ import {
   pickSyncMetaToKeep,
   refreshDriftedSyncMetaEntries,
 } from "../protocol/reconcile.ts";
+import { remoteChangedSincePushSnapshot } from "../protocol/push-guard.ts";
 import { SYNC_META_FILE_NAME, type FileSyncMeta, type SyncMeta } from "../protocol/sync-meta.ts";
 
 /** The Drive operations the store needs (any DriveClient satisfies it). */
@@ -235,8 +236,20 @@ export function createSyncMetaStore(drive: SyncMetaDrive) {
 
   /** Read and reconcile against the root listing, writing back only on change. */
   async function readReconciled(accessToken: string, rootFolderId: string, options: ReconcileOptions = {}): Promise<ReconciledSyncMeta> {
-    const { meta, fileId } = await readWithFile(accessToken, rootFolderId, options);
-    const driveFiles = await drive.listUserFiles(accessToken, rootFolderId, options);
+    const [{ meta, fileId }, listing] = await Promise.all([
+      readWithFile(accessToken, rootFolderId, options),
+      drive.listUserFiles(accessToken, rootFolderId, options),
+    ]);
+    // The listing may predate a concurrent push reflected in the registry.
+    // Confirm additions and drift before writing an older snapshot back.
+    // Missing IDs are still checked individually below.
+    const needsConfirmation = meta && listing.some(file => {
+      const entry = meta.files[file.id];
+      return entry ? remoteChangedSincePushSnapshot(entry, file) : (options.isAdoptable?.(file) ?? true);
+    });
+    const driveFiles = needsConfirmation
+      ? await drive.listUserFiles(accessToken, rootFolderId, options)
+      : listing;
     await options.onListing?.(driveFiles);
     const result = { fileId, driveFiles, removedIds: [] as string[], refreshedIds: [] as string[], addedIds: [] as string[] };
 
