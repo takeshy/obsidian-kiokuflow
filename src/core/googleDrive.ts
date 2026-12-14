@@ -19,7 +19,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 /** requestUrl as a DriveTransport (Content-Type goes through its contentType field). */
-async function requestUrlTransport(request: DriveHttpRequest): Promise<DriveHttpResponse> {
+export async function requestUrlTransport(request: DriveHttpRequest): Promise<DriveHttpResponse> {
   const headers = { ...request.headers };
   const contentType = headers["Content-Type"];
   delete headers["Content-Type"];

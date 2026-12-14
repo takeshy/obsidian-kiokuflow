@@ -445,3 +445,4 @@ export function createDriveClient<R extends DriveHttpResponse>(transport: DriveT
 }
 
 export type DriveClient<R extends DriveHttpResponse = DriveHttpResponse> = ReturnType<typeof createDriveClient<R>>;
+export * from "./transfer.ts";

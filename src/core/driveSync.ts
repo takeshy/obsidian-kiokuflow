@@ -22,6 +22,8 @@ import {
   getValidSessionTokens,
 } from "./googleDriveAuth";
 import * as drive from "./googleDrive";
+import { downloadChunks, uploadChunks, LARGE_FILE_BYTES } from "../../vendor/kiokuflow-sync-core/src/drive/transfer";
+import { vaultMd5, withVaultReader, writeVaultChunks } from "./largeFiles";
 import {
   computeSyncDiff,
   type FileSyncMeta,
@@ -659,7 +661,9 @@ export class DriveSyncManager {
 
           const revision = this.vaultChecksumRevision;
           let checksum: string;
-          if (isBinaryExtension(file.path)) {
+          if (size > LARGE_FILE_BYTES) {
+            checksum = await vaultMd5(this.app.vault.adapter, file.path, size);
+          } else if (isBinaryExtension(file.path)) {
             const content = await this.app.vault.adapter.readBinary(file.path);
             checksum = md5Hash(new Uint8Array(content));
           } else {
@@ -1608,9 +1612,22 @@ export class DriveSyncManager {
     // Drive uses flat structure: file name = vault path (e.g., "notes/daily/2024-01-01.md")
     let driveFile: drive.DriveFile;
 
-    if (existingDriveId) {
+    const size = (await this.app.vault.adapter.stat(vaultPath))?.size ?? 0;
+    if (size > LARGE_FILE_BYTES) {
+      driveFile = await withVaultReader(this.app.vault.adapter, vaultPath, read =>
+        uploadChunks(drive.requestUrlTransport, this.transferToken, {
+          name: vaultPath, id: existingDriveId, parent: rootFolderId, size,
+          md5: checksums.get(vaultPath) ?? "", mimeType,
+        }, async (offset, length) => {
+          const bytes = await read(offset, length);
+          if (offset + length === size && (await this.app.vault.adapter.stat(vaultPath))?.size !== size) {
+            throw new Error(`Local file changed: ${vaultPath}`);
+          }
+          return bytes;
+        }));
+    } else if (existingDriveId) {
       // Get old content for edit history (text files only)
-      if (!isBinary) {
+      if (!isBinary && !(Number((previousEntry ?? remoteMeta.files[existingDriveId])?.size) > LARGE_FILE_BYTES)) {
         try {
           oldContent = await drive.readFile(accessToken, existingDriveId);
         } catch (err) {
@@ -1932,7 +1949,9 @@ export class DriveSyncManager {
       delete localMeta.pathToId[item.oldPath];
       if (item.backupExistingTarget) {
         if (await this.app.vault.adapter.exists(item.newPath)) {
-          if (isBinaryExtension(item.newPath)) {
+          if (Number((await this.app.vault.adapter.stat(item.newPath))?.size) > LARGE_FILE_BYTES) {
+            await saveConflictBackup(this.app, item.newPath, target => this.app.vault.adapter.copy(item.newPath, target));
+          } else if (isBinaryExtension(item.newPath)) {
             const content = await this.app.vault.adapter.readBinary(item.newPath);
             await saveConflictBackup(this.app, item.newPath, content);
           } else {
@@ -1984,9 +2003,18 @@ export class DriveSyncManager {
     return { cleanupDeleted: cleanupDeleteCount, cleanupRenamed: cleanupRenameCount };
   }
 
+  private transferToken = async () => (await this.getTokens()).accessToken;
+
+  private async localChecksum(path: string): Promise<string | undefined> {
+    const adapter = this.app.vault.adapter;
+    const stat = await adapter.stat(path);
+    if (stat && stat.size > LARGE_FILE_BYTES) return vaultMd5(adapter, path, stat.size);
+    return (await this.readLocalWithChecksum(path))?.checksum;
+  }
+
   private async verifyBeforePull(path: string, scanned: Map<string, string>): Promise<void> {
-    const current = await this.readLocalWithChecksum(path);
-    if (current?.checksum !== scanned.get(path)) {
+    const current = await this.localChecksum(path);
+    if (current !== scanned.get(path)) {
       throw new Error(`Local file changed during pull: ${path}. Check changes again.`);
     }
   }
@@ -2038,7 +2066,21 @@ export class DriveSyncManager {
     // Capture the actual TFile path from write operations for correct metadata.
     let actualPath = vaultPath;
     const existingFile = this.app.vault.getAbstractFileByPath(vaultPath);
-    if (isBinary) {
+    if (Number(fileMeta.size) > LARGE_FILE_BYTES) {
+      if (existingFile instanceof TFile) actualPath = existingFile.path;
+      const adapter = this.app.vault.adapter;
+      const before = await adapter.stat(actualPath);
+      const chunks = downloadChunks(drive.requestUrlTransport, this.transferToken, fileId, {
+        size: Number(fileMeta.size), md5: fileMeta.md5Checksum,
+      });
+      await writeVaultChunks(adapter, actualPath, chunks, async () => {
+        if (scanned) return this.verifyBeforePull(actualPath, scanned);
+        const now = await adapter.stat(actualPath);
+        if (before?.mtime !== now?.mtime || before?.size !== now?.size) {
+          throw new Error(`Local file changed during pull: ${actualPath}`);
+        }
+      });
+    } else if (isBinary) {
       const content = await drive.readFileRaw(accessToken, fileId);
       if (scanned) await this.verifyBeforePull(existingFile instanceof TFile ? existingFile.path : vaultPath, scanned);
       if (existingFile instanceof TFile) {
@@ -2164,10 +2206,14 @@ export class DriveSyncManager {
           let matches = false;
           if (fileMeta.md5Checksum) {
             try {
-              if ((await this.app.vault.adapter.stat(path))?.type === "file") {
-                const checksum = isBinaryExtension(path)
-                  ? md5Hash(new Uint8Array(await this.app.vault.adapter.readBinary(path)))
-                  : md5HashString(await this.app.vault.adapter.read(path));
+              const adapter = this.app.vault.adapter;
+              const stat = await adapter.stat(path);
+              if (stat?.type === "file") {
+                const checksum = stat.size > LARGE_FILE_BYTES
+                  ? await vaultMd5(adapter, path, stat.size)
+                  : isBinaryExtension(path)
+                    ? md5Hash(new Uint8Array(await adapter.readBinary(path)))
+                    : md5HashString(await adapter.read(path));
                 matches = checksum === fileMeta.md5Checksum;
               }
             } catch (err) {
@@ -2714,6 +2760,45 @@ export class DriveSyncManager {
     merge?: MergePreview
   ): Promise<void> {
     const { fileId } = conflict;
+    const remote = ctx.remoteMeta.files[fileId];
+    const adapter = this.app.vault.adapter;
+    const indexed = this.app.vault.getAbstractFileByPath(vaultPath);
+    const localSize = indexed instanceof TFile ? indexed.stat.size : (await adapter.stat(vaultPath))?.size;
+    if (Number(remote?.size) > LARGE_FILE_BYTES || Number(localSize) > LARGE_FILE_BYTES) {
+      if (merge || !remote) throw new Error(t("merge.failed"));
+      const checksum = await this.localChecksum(vaultPath);
+      if (checksum && checksum === remote.md5Checksum) {
+        ctx.localMeta.pathToId[vaultPath] = fileId;
+        ctx.localMeta.files[fileId] = { md5Checksum: checksum, modifiedTime: remote.modifiedTime ?? "", name: remote.name };
+      } else if (choice === "local") {
+        if (!checksum || (conflict.remoteChecksum && conflict.remoteChecksum !== remote.md5Checksum)) {
+          throw new Error(`File changed: ${vaultPath}`);
+        }
+        if (Number(remote.size) > LARGE_FILE_BYTES) {
+          const chunks = downloadChunks(drive.requestUrlTransport, this.transferToken, fileId, {
+            size: Number(remote.size), md5: remote.md5Checksum,
+          });
+          await saveConflictBackup(this.app, vaultPath, target =>
+            writeVaultChunks(adapter, target, chunks, async () => {
+              if (await adapter.exists(target)) throw new Error("Backup already exists");
+            }));
+        } else {
+          const bytes = await drive.readFileRaw(ctx.accessToken, fileId);
+          if (md5Hash(new Uint8Array(bytes)) !== remote.md5Checksum) throw new Error(`Drive file changed: ${vaultPath}`);
+          await saveConflictBackup(this.app, vaultPath, bytes);
+        }
+        await this.uploadFile(ctx.accessToken, ctx.rootFolderId, vaultPath, fileId,
+          ctx.remoteMeta, ctx.localMeta, new Map([[vaultPath, checksum]]));
+        ctx.remoteDirty = true;
+        ctx.remoteUpsertIds.add(fileId);
+      } else {
+        if (checksum) await saveConflictBackup(this.app, vaultPath, target => adapter.copy(vaultPath, target));
+        await this.downloadFile(ctx.accessToken, ctx.rootFolderId, fileId, ctx.remoteMeta, ctx.localMeta,
+          checksum ? new Map([[vaultPath, checksum]]) : new Map());
+      }
+      ctx.touchedPaths.add(vaultPath);
+      return;
+    }
     // One read serves the identical-content check, the upload and the backup.
     const local = await this.readLocalWithChecksum(vaultPath);
     const fileMeta = ctx.remoteMeta.files[fileId];
@@ -2796,6 +2881,27 @@ export class DriveSyncManager {
     vaultPath: string,
     choice: "local" | "remote"
   ): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    const size = (await adapter.stat(vaultPath))?.size ?? 0;
+    if (size > LARGE_FILE_BYTES) {
+      const checksum = await vaultMd5(adapter, vaultPath, size);
+      const scanned = new Map([[vaultPath, checksum]]);
+      if (choice === "local") {
+        await this.uploadFile(ctx.accessToken, ctx.rootFolderId, vaultPath, undefined, ctx.remoteMeta, ctx.localMeta, scanned);
+        ctx.remoteUpsertIds.add(ctx.localMeta.pathToId[vaultPath]);
+        ctx.touchedPaths.add(vaultPath);
+      } else {
+        await saveConflictBackup(this.app, vaultPath, target => adapter.copy(vaultPath, target));
+        await this.verifyBeforePull(vaultPath, scanned);
+        await this.trashByPath(vaultPath);
+        delete ctx.localMeta.pathToId[vaultPath];
+        delete ctx.localMeta.files[fileId];
+      }
+      removeFileFromMeta(ctx.remoteMeta, fileId);
+      ctx.remoteDeleteIds.add(fileId);
+      ctx.remoteDirty = true;
+      return;
+    }
     const local = await this.readLocalWithChecksum(vaultPath);
 
     if (choice === "local") {
@@ -2918,7 +3024,9 @@ export class DriveSyncManager {
     if (dirPath) await this.ensureVaultFolder(dirPath);
 
     const existingLocal = this.app.vault.getAbstractFileByPath(restorePath);
-    if (isBinary) {
+    if (Number((await this.app.vault.adapter.stat(backupPath))?.size) > LARGE_FILE_BYTES) {
+      await this.app.vault.adapter.copy(backupPath, restorePath);
+    } else if (isBinary) {
       const content = await this.app.vault.adapter.readBinary(backupPath);
       if (existingLocal instanceof TFile) {
         await this.app.vault.modifyBinary(existingLocal, content);
@@ -3213,7 +3321,7 @@ export class DriveSyncManager {
       // Upload new path if eligible
       const newFile = this.app.vault.getAbstractFileByPath(newPath);
       if (!(newFile instanceof TFile)) continue;
-      if (!isSupportedFile(newFile)) continue;
+      if (newFile.stat.size > LARGE_FILE_BYTES || !isSupportedFile(newFile)) continue;
       if (!shouldIncludeFile(newPath, filterConfig)) continue;
 
       try {
@@ -3233,7 +3341,7 @@ export class DriveSyncManager {
     for (const path of filesToProcess) {
       const file = this.app.vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) continue;
-      if (!isSupportedFile(file)) continue;
+      if (file.stat.size > LARGE_FILE_BYTES || !isSupportedFile(file)) continue;
       if (!shouldIncludeFile(path, filterConfig)) continue;
       uploadQueue.push({ file, path });
     }

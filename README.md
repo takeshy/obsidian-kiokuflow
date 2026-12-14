@@ -165,6 +165,8 @@ All three management modals support file preview and batch operations.
 
 The temporary-file list loads names and dates only. Preview loads one selected payload and releases it when another preview is opened or the dialog closes. Applying selected files reads and applies one payload at a time; deleting files does not download their contents. Binary previews show a file notice instead of rendering encoded attachment data.
 
+Files larger than 20 MiB sync in 4 MiB chunks. Pull stages downloads in the KiokuFlow folder until Drive checksums match, so leave enough free space for a temporary copy. Mobile devices need a WebView that supports streaming vault resources. Automatic Drive sync skips indexing these files for RAG.
+
 On mobile, background change counts reuse session-only hashes for unchanged files watched by Obsidian. File changes invalidate those hashes. Unindexed files are still read on each check, and explicit sync previews, Push and Pull rehash mobile files to detect edits that preserve their size and modification time. File contents are never kept in this hash cache.
 
 ## Settings

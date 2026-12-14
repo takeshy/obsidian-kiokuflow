@@ -196,7 +196,7 @@ export function getConflictBackupFolder(): string {
 export async function saveConflictBackup(
   app: App,
   fileName: string,
-  content: string | ArrayBuffer
+  content: string | ArrayBuffer | ((path: string) => Promise<void>)
 ): Promise<string> {
   const folder = getConflictBackupFolder();
   // Conflict resolution backs up files concurrently, so two callers can race on
@@ -222,7 +222,9 @@ export async function saveConflictBackup(
     backupPath = `${folder}/${uniqueName}`;
     suffix++;
   }
-  if (content instanceof ArrayBuffer) {
+  if (typeof content === "function") {
+    await content(backupPath);
+  } else if (content instanceof ArrayBuffer) {
     await app.vault.adapter.writeBinary(backupPath, content);
   } else {
     await app.vault.adapter.write(backupPath, content);

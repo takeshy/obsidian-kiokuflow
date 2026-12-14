@@ -126,46 +126,63 @@ function rhex(n: number): string {
   return s;
 }
 
-/**
- * Compute MD5 hash of a Uint8Array. Returns hex string.
- */
-export function md5Hash(data: Uint8Array): string {
-  const n = data.length;
+/** Incremental MD5 for Drive checksums. Retain at most one incomplete block. */
+export function createMd5() {
   const state = [1732584193, -271733879, -1732584194, 271733878];
-  let i: number;
-
-  for (i = 64; i <= n; i += 64) {
-    md5cycle(state, md5blk(data, i - 64));
-  }
-
-  // Padding
   const tail = new Uint8Array(64);
-  const remaining = n - (i - 64);
-  for (let j = 0; j < remaining; j++) {
-    tail[j] = data[i - 64 + j];
-  }
-  tail[remaining] = 0x80;
+  let n = 0;
+  let finished = false;
 
-  if (remaining > 55) {
+  function update(data: Uint8Array): void {
+    if (finished) throw new Error("MD5 already finalized");
+    const used = n % 64;
+    n += data.length;
+    let i = 0;
+    if (used) {
+      i = Math.min(64 - used, data.length);
+      tail.set(data.subarray(0, i), used);
+      if (used + i < 64) return;
+      md5cycle(state, md5blk(tail, 0));
+    }
+    for (; i + 64 <= data.length; i += 64) md5cycle(state, md5blk(data, i));
+    tail.set(data.subarray(i));
+  }
+
+  function digest(): string {
+    if (finished) throw new Error("MD5 already finalized");
+    finished = true;
+    const remaining = n % 64;
+    tail.fill(0, remaining);
+    tail[remaining] = 0x80;
+    if (remaining > 55) {
+      md5cycle(state, md5blk(tail, 0));
+      tail.fill(0);
+    }
+
+    // Length in bits as 64-bit LE (handle files > 512MB correctly)
+    const bitLenLo = (n * 8) >>> 0;                  // lower 32 bits
+    const bitLenHi = Math.floor((n * 8) / 0x100000000) >>> 0; // upper 32 bits
+    tail[56] = bitLenLo & 0xff;
+    tail[57] = (bitLenLo >>> 8) & 0xff;
+    tail[58] = (bitLenLo >>> 16) & 0xff;
+    tail[59] = (bitLenLo >>> 24) & 0xff;
+    tail[60] = bitLenHi & 0xff;
+    tail[61] = (bitLenHi >>> 8) & 0xff;
+    tail[62] = (bitLenHi >>> 16) & 0xff;
+    tail[63] = (bitLenHi >>> 24) & 0xff;
+
     md5cycle(state, md5blk(tail, 0));
-    tail.fill(0);
+
+    return rhex(state[0]) + rhex(state[1]) + rhex(state[2]) + rhex(state[3]);
   }
 
-  // Length in bits as 64-bit LE (handle files > 512MB correctly)
-  const bitLenLo = (n * 8) >>> 0;                  // lower 32 bits
-  const bitLenHi = Math.floor((n * 8) / 0x100000000) >>> 0; // upper 32 bits
-  tail[56] = bitLenLo & 0xff;
-  tail[57] = (bitLenLo >>> 8) & 0xff;
-  tail[58] = (bitLenLo >>> 16) & 0xff;
-  tail[59] = (bitLenLo >>> 24) & 0xff;
-  tail[60] = bitLenHi & 0xff;
-  tail[61] = (bitLenHi >>> 8) & 0xff;
-  tail[62] = (bitLenHi >>> 16) & 0xff;
-  tail[63] = (bitLenHi >>> 24) & 0xff;
+  return { update, digest };
+}
 
-  md5cycle(state, md5blk(tail, 0));
-
-  return rhex(state[0]) + rhex(state[1]) + rhex(state[2]) + rhex(state[3]);
+export function md5Hash(data: Uint8Array): string {
+  const hash = createMd5();
+  hash.update(data);
+  return hash.digest();
 }
 
 /**
