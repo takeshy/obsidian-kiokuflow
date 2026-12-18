@@ -185,6 +185,23 @@ function planRevision(local: LocalDriveSyncMeta, remote: SyncMeta | null, checks
 
 const CONCURRENCY = 5;
 
+/** Limit the total known file sizes in a mobile batch. Larger files run alone. */
+function* fileBatches<T>(items: T[], sizeOf: (item: T) => number | undefined): Generator<T[]> {
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = Platform.isMobile ? sizeOf(item) || 0 : 0;
+    if (batch.length && (batch.length === CONCURRENCY || bytes + size > LARGE_FILE_BYTES)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += size;
+  }
+  if (batch.length) yield batch;
+}
+
 /** Minimum spacing between remote-metadata checkpoints during a long push. */
 const PUSH_CHECKPOINT_INTERVAL_MS = 15_000;
 
@@ -258,7 +275,7 @@ export class DriveSyncManager {
   private vaultEventRefs: EventRef[] = [];
   private vaultChangeDebounceTimer: number | null = null;
   // Hashes only; file bodies are never retained. Mobile background counts may
-  // reuse these while Vault events are watched. Explicit sync always rehashes.
+  // reuse these while Vault events are watched. Push rechecks actual contents.
   private vaultChecksums = new Map<string, { mtime: number; size: number; checksum: string }>();
   private vaultChecksumRevision = 0;
 
@@ -610,6 +627,7 @@ export class DriveSyncManager {
     files: VaultFileEntry[],
     localMeta?: LocalDriveSyncMeta,
     verifyMobileContents = true,
+    pullRemote?: SyncMeta | null,
   ): Promise<{ checksums: Map<string, string>; vaultStats: Map<string, { mtime: number; size: number }> }> {
     const checksums = new Map<string, string>();
     const vaultStats = new Map<string, { mtime: number; size: number }>();
@@ -631,8 +649,7 @@ export class DriveSyncManager {
       }
     }
 
-    for (let i = 0; i < files.length; i += CONCURRENCY) {
-      const batch = files.slice(i, i + CONCURRENCY);
+    for (const batch of fileBatches(files, file => file.stat.size)) {
       await Promise.all(batch.map(async (file) => {
         try {
           const mtime = file.stat.mtime;
@@ -645,15 +662,28 @@ export class DriveSyncManager {
             return;
           }
 
-          // Skip MD5 if mtime+size unchanged from cached values
+          // On mobile, an unchanged Drive binary is not a pull target. Avoid
+          // opening large media just to pull unrelated notes. Require an exact
+          // path match and rehash on remote edits, renames, deletes and Push.
+          if (Platform.isMobile && pullRemote && localMeta && size > LARGE_FILE_BYTES && isBinaryExtension(file.path)) {
+            const id = localMeta.pathToId[file.path];
+            const local = localMeta.files[id];
+            const remote = pullRemote.files[id];
+            if (local?.localMtime === mtime && local.localSize === size && local.md5Checksum
+                && remote?.name === file.path && remote.md5Checksum === local.md5Checksum
+                && (!local.name || local.name === file.path)) {
+              checksums.set(file.path, local.md5Checksum);
+              return;
+            }
+          }
+
           const cached = cachedByPath.get(file.path)
             ?? cachedByPathLower.get(file.path.toLowerCase());
           // Mobile adapters can retain the same mtime for rapid edits, and an
           // edit can also preserve the byte length. Reusing the cached hash in
           // that case makes real changes (notably .desktop/.workflow edits)
           // disappear from the push list. Desktop filesystems provide reliable
-          // enough stat changes for this optimization. Mobile explicit sync
-          // always rehashes; only watched background counts use session hashes.
+          // enough stat changes for this optimization.
           if (!Platform.isMobile && cached?.localMtime === mtime && cached?.localSize === size && cached.md5Checksum) {
             checksums.set(file.path, cached.md5Checksum);
             return;
@@ -950,13 +980,14 @@ export class DriveSyncManager {
    */
   private async readReconciledRemoteMeta(
     accessToken: string,
-    rootFolderId: string
+    rootFolderId: string,
+    forPull = false
   ): Promise<SyncMeta | null> {
     const caseInsensitivePaths = Platform.isWin || Platform.isMacOS || Platform.isIosApp;
     // Stale entries are verified by ID (Drive trash, permanent delete, moved out
     // of the root), drifted entries adopt the Drive state, and untracked files
     // are adopted — the rules shared with kiokuflow web and Desktop.
-    const { meta } = await syncMetaStore.readReconciled(accessToken, rootFolderId, {
+    const { meta, driveFiles } = await syncMetaStore.readReconciled(accessToken, rootFolderId, {
       rebuildIfMissing: false,
       // Excluded names are owned by another tool and must not become pull candidates.
       isAdoptable: (file) => !this.isExcludedPath(file.name),
@@ -981,6 +1012,14 @@ export class DriveSyncManager {
         }
       },
     });
+    // An unchanged checksum leaves legacy registry entries untouched. Use the
+    // live size for transfer planning without rewriting the shared registry.
+    if (meta && forPull) {
+      for (const file of driveFiles) {
+        const entry = meta.files[file.id];
+        if (entry && file.size != null) entry.size = file.size;
+      }
+    }
     return meta;
   }
 
@@ -1064,7 +1103,7 @@ export class DriveSyncManager {
       const syncLocalMeta = this.getObsidianSyncableLocalMeta(localMeta, remoteMeta);
 
       const vaultFiles = await this.getAllVaultFiles();
-      const { checksums } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta, false);
+      const { checksums } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta, false, syncRemoteMeta);
       const { modifiedIds, newPaths, renames, deletedIds } = this.findLocallyModifiedFiles(syncLocalMeta, checksums);
 
       const diff = computeSyncDiff(syncLocalMeta, syncRemoteMeta, modifiedIds);
@@ -1228,12 +1267,14 @@ export class DriveSyncManager {
 
     const tokens = await this.getTokens();
     const localMeta = await readLocalSyncMeta(this.app);
-    const remoteMeta = await this.readReconciledRemoteMeta(tokens.accessToken, tokens.rootFolderId);
+    const remoteMeta = await this.readReconciledRemoteMeta(tokens.accessToken, tokens.rootFolderId, direction === "pull");
     const syncRemoteMeta = this.getObsidianSyncableRemoteMeta(remoteMeta);
     const syncLocalMeta = this.getObsidianSyncableLocalMeta(localMeta, remoteMeta);
 
     const vaultFiles = await this.getAllVaultFiles();
-    const { checksums } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta);
+    const { checksums } = await this.computeVaultChecksums(
+      vaultFiles, syncLocalMeta, true, direction === "pull" ? syncRemoteMeta : undefined
+    );
     const { modifiedIds, newPaths, renames, deletedIds } = this.findLocallyModifiedFiles(syncLocalMeta, checksums);
 
     const diff = computeSyncDiff(syncLocalMeta, syncRemoteMeta, modifiedIds);
@@ -1482,9 +1523,7 @@ export class DriveSyncManager {
       // Track old/new content for Drive edit history
       const uploadResults: HistoryUpload[] = [];
 
-      // Process in batches of CONCURRENCY
-      for (let i = 0; i < allPathsToUpload.length; i += CONCURRENCY) {
-        const batch = allPathsToUpload.slice(i, i + CONCURRENCY);
+      for (const batch of fileBatches(allPathsToUpload, path => vaultStats.get(path)?.size)) {
         accessToken = (await this.getTokens()).accessToken;
         const results = await Promise.allSettled(batch.map(async (path) => {
           const existingId = syncLocalMeta.pathToId[path];
@@ -1614,7 +1653,7 @@ export class DriveSyncManager {
 
     const size = (await this.app.vault.adapter.stat(vaultPath))?.size ?? 0;
     if (size > LARGE_FILE_BYTES) {
-      driveFile = await withVaultReader(this.app.vault.adapter, vaultPath, read =>
+      driveFile = await withVaultReader(this.app.vault.adapter, vaultPath, size, read =>
         uploadChunks(drive.requestUrlTransport, this.transferToken, {
           name: vaultPath, id: existingDriveId, parent: rootFolderId, size,
           md5: checksums.get(vaultPath) ?? "", mimeType,
@@ -1690,7 +1729,7 @@ export class DriveSyncManager {
 
       // 1. Get local and remote meta (reconcile with actual Drive files to detect external deletions)
       const localMeta = await readLocalSyncMeta(this.app);
-      const remoteMeta = await this.readReconciledRemoteMeta(accessToken, rootFolderId);
+      const remoteMeta = await this.readReconciledRemoteMeta(accessToken, rootFolderId, true);
       const syncRemoteMeta = this.getObsidianSyncableRemoteMeta(remoteMeta);
       const syncLocalMeta = this.getObsidianSyncableLocalMeta(localMeta, remoteMeta);
 
@@ -1702,7 +1741,7 @@ export class DriveSyncManager {
 
       // 2. Compute vault checksums and find modified files
       const vaultFiles = await this.getAllVaultFiles();
-      const { checksums, vaultStats } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta);
+      const { checksums, vaultStats } = await this.computeVaultChecksums(vaultFiles, syncLocalMeta, true, syncRemoteMeta);
       const { modifiedIds, newPaths, renames, deletedIds } = this.findLocallyModifiedFiles(syncLocalMeta, checksums);
 
       if (previewRevision && previewRevision !== planRevision(syncLocalMeta, syncRemoteMeta, checksums)) {
@@ -1920,8 +1959,8 @@ export class DriveSyncManager {
     const allFilesToPull = [...diff.toPull, ...diff.remoteOnly];
     const filesToPull = ignoredIds?.size ? allFilesToPull.filter(id => !ignoredIds.has(id)) : allFilesToPull;
 
-    for (let i = 0; i < filesToPull.length; i += CONCURRENCY) {
-      const batch = filesToPull.slice(i, i + CONCURRENCY);
+    const remoteSize = (id: string) => Number(remoteMeta.files[id]?.size);
+    for (const batch of fileBatches(filesToPull, remoteSize)) {
       accessToken = (await this.getTokens()).accessToken;
       await Promise.all(batch.map(async (fileId) => {
         await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta, checksums);
@@ -1965,8 +2004,7 @@ export class DriveSyncManager {
     }
 
     // Download renamed files that need new-path copies
-    for (let i = 0; i < additionalDownloads.length; i += CONCURRENCY) {
-      const batch = additionalDownloads.slice(i, i + CONCURRENCY);
+    for (const batch of fileBatches(additionalDownloads, remoteSize)) {
       accessToken = (await this.getTokens()).accessToken;
       await Promise.all(batch.map(async (fileId) => {
         await this.downloadFile(accessToken, rootFolderId, fileId, remoteMeta, localMeta, checksums);
@@ -2172,7 +2210,7 @@ export class DriveSyncManager {
       const { rootFolderId } = tokens;
 
       // Get remote meta (or rebuild)
-      const remoteMeta = await this.readReconciledRemoteMeta(accessToken, rootFolderId);
+      const remoteMeta = await this.readReconciledRemoteMeta(accessToken, rootFolderId, true);
       const syncRemoteMeta = this.getObsidianSyncableRemoteMeta(remoteMeta);
       if (!syncRemoteMeta) {
         new Notice("Drive sync: no remote data found");
@@ -2196,8 +2234,7 @@ export class DriveSyncManager {
       let downloadedCount = 0;
       let matchedCount = 0;
 
-      for (let i = 0; i < fileIds.length; i += CONCURRENCY) {
-        const batch = fileIds.slice(i, i + CONCURRENCY);
+      for (const batch of fileBatches(fileIds, id => Number(syncRemoteMeta.files[id].size))) {
         // Refresh per batch: a whole-vault download can outlast the token.
         accessToken = (await this.getTokens()).accessToken;
         await Promise.all(batch.map(async (fileId) => {
@@ -2376,8 +2413,7 @@ export class DriveSyncManager {
         lastCheckpointAt = Date.now();
       };
 
-      for (let i = 0; i < allPaths.length; i += CONCURRENCY) {
-        const batch = allPaths.slice(i, i + CONCURRENCY);
+      for (const batch of fileBatches(allPaths, path => fullPushVaultStats.get(path)?.size)) {
         accessToken = (await this.getTokens()).accessToken;
         const results = await Promise.allSettled(batch.map(async (path) => {
           const cachedId = oldLocalMeta.pathToId[path];
@@ -2532,8 +2568,7 @@ export class DriveSyncManager {
       };
 
       try {
-        for (let i = 0; i < items.length; i += CONCURRENCY) {
-          const batch = items.slice(i, i + CONCURRENCY);
+        for (const batch of fileBatches(items, item => Number(ctx.remoteMeta.files[item.fileId]?.size))) {
           ctx.accessToken = (await this.getTokens()).accessToken;
           await Promise.all(batch.map(async (item) => {
             try {

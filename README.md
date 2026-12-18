@@ -165,9 +165,11 @@ All three management modals support file preview and batch operations.
 
 The temporary-file list loads names and dates only. Preview loads one selected payload and releases it when another preview is opened or the dialog closes. Applying selected files reads and applies one payload at a time; deleting files does not download their contents. Binary previews show a file notice instead of rendering encoded attachment data.
 
-Files larger than 20 MiB sync in 4 MiB chunks. Pull stages downloads in the KiokuFlow folder until Drive checksums match, so leave enough free space for a temporary copy. Mobile devices need a WebView that supports streaming vault resources. Automatic Drive sync skips indexing these files for RAG.
+Files larger than 20 MiB sync in 4 MiB chunks. Pull stages downloads in the KiokuFlow folder until Drive checksums match, so leave enough free space for a temporary copy. Automatic Drive sync skips indexing these files for RAG.
 
-On mobile, background change counts reuse session-only hashes for unchanged files watched by Obsidian. File changes invalidate those hashes. Unindexed files are still read on each check, and explicit sync previews, Push and Pull rehash mobile files to detect edits that preserve their size and modification time. File contents are never kept in this hash cache.
+On mobile, Pull and its preview skip reading a binary file larger than 20 MiB when its local path, size and modification time still match the sync record and Drive reports the same path and checksum. Push, Full Pull and remote changes still trigger content checks. If the WebView cannot open a local stream, the plugin retries with a range request and can read files up to 32 MiB through Obsidian's binary API. Larger files require streaming for content checks.
+
+Background change counts can also reuse session-only hashes for files watched by Obsidian. File changes invalidate those hashes. The cache never holds file contents. Explicit sync checks text files even when their size and modification time are unchanged.
 
 ## Settings
 

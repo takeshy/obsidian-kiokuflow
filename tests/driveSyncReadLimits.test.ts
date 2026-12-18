@@ -55,6 +55,27 @@ afterEach(() => {
 });
 
 describe("bounded mobile background reads", () => {
+  it("keeps concurrent binary checks within the mobile batch size", async () => {
+    const { vault, scan } = fixture({ "a.mp4": "", "b.mp4": "", "c.mp4": "" });
+    const MiB = 1024 * 1024;
+    const sizes = new Map([["a.mp4", 12 * MiB], ["b.mp4", 8 * MiB], ["c.mp4", 9 * MiB]]);
+    const stat = vault.adapter.stat;
+    vi.spyOn(vault.adapter, "stat").mockImplementation(async path => ({
+      ...(await stat(path))!, size: sizes.get(path)!,
+    }));
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(vault.adapter, "readBinary").mockImplementation(async path => {
+      active += sizes.get(path)!;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= sizes.get(path)!;
+      return new ArrayBuffer(1);
+    });
+    expect((await scan(true)).size).toBe(3);
+    expect(peak).toBe(20 * MiB);
+  });
+
   it("reuses hashes for unchanged files during repeated background count checks", async () => {
     const { manager, vault } = fixture();
     await manager.refreshLocalCounts(); expect(vault.counters.read).toBe(2);
